@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -55,8 +57,8 @@ func TestRealControlledClient(t *testing.T) {
 	if err := instance.EnableNetwork(bootstrap, true); err != nil {
 		t.Fatalf("等待启动失败 %v", err)
 	}
-	info, err := instance.Control.GetInfo("status/bootstrap-phase", "status/circuit-established")
-	if err != nil || len(info) != 2 || !strings.Contains(info[0].Val, "PROGRESS=100") || info[1].Val != "1" {
+	info, err := instance.Control.GetInfo("status/bootstrap-phase", "status/circuit-established", "net/listeners/socks")
+	if err != nil || len(info) != 3 || !strings.Contains(info[0].Val, "PROGRESS=100") || info[1].Val != "1" || info[2].Val == "" {
 		t.Fatalf("控制器未确认已建路 %v", err)
 	}
 	t.Log("控制器确认电路已建立")
@@ -64,7 +66,24 @@ func TestRealControlledClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := &http.Transport{DialContext: dialer.DialContext}
+	// 等 SOCKS 已经建流再更新策略。后续 TLS 握手和请求必须沿用这条连接。
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := instance.Control.SendRequest("SETCONF SafeSocks=1 TestSocks=1"); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("建流后更新策略失败 %w", err)
+		}
+		current, err := instance.Control.GetInfo("net/listeners/socks", "config-text", "status/circuit-established")
+		if err != nil || len(current) != 3 || current[0].Val != info[2].Val || current[2].Val != "1" ||
+			!strings.Contains(current[1].Val, "SafeSocks 1") || !strings.Contains(current[1].Val, "TestSocks 1") {
+			_ = conn.Close()
+			return nil, fmt.Errorf("更新策略后监听、配置或建路状态不符 %v", err)
+		}
+		return conn, nil
+	}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://check.torproject.org/api/ip", nil)
@@ -83,7 +102,7 @@ func TestRealControlledClient(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result) != nil || !result.IsTor || result.IP == "" {
 		t.Fatalf("Tor Project 未确认经 Tor 访问，HTTP 状态码 %d", resp.StatusCode)
 	}
-	t.Log("Tor Project 已确认 IsTor=true")
+	t.Log("在线更新策略后沿用已建立的流，Tor Project 已确认 IsTor=true")
 	checkControlDocuments(t, instance)
 }
 
