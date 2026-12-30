@@ -228,8 +228,8 @@ func TestBandwidthWeightedSelectionDistribution(t *testing.T) {
 		},
 	}
 
-	// Sample 10,000 selections
-	const samples = 10000
+	// 总样本量取 11 的倍数，让两组的理论次数都是整数。
+	const samples = 110000
 	counts := make(map[string]int)
 
 	for i := 0; i < samples; i++ {
@@ -240,17 +240,16 @@ func TestBandwidthWeightedSelectionDistribution(t *testing.T) {
 		counts[relays[idx].Nickname]++
 	}
 
-	// Expected: ~9091 HighBW, ~909 LowBW (90.9% vs 9.1%)
 	highBWCount := counts["HighBW"]
 	lowBWCount := counts["LowBW"]
 
-	expectedHighBW := 9091.0
-	expectedLowBW := 909.0
+	expectedHighBW := samples * 10.0 / 11
+	expectedLowBW := samples / 11.0
 
-	// 二项分布 n=10000、p≈0.0909 的 σ≈29。高带宽原先 ±5%（±455）远宽于 3σ；
-	// 低带宽 ±45 只有约 1.6σ，CI 上会偶发落到 850/980 而失败。两边都按约 3σ。
-	highBWVariance := 455.0
-	lowBWVariance := 90.0
+	// 两组互补，统一允许偏离 0.5 个百分点。标准差约 95 次，
+	// 这比原先 1 万样本时允许的 0.9 个百分点更严格，随机误报更少。
+	highBWVariance := samples * 0.005
+	lowBWVariance := highBWVariance
 
 	if float64(highBWCount) < expectedHighBW-highBWVariance || float64(highBWCount) > expectedHighBW+highBWVariance {
 		t.Errorf("HighBW selected %d times, expected %.0f±%.0f (90.9%%)", highBWCount, expectedHighBW, highBWVariance)
