@@ -451,9 +451,14 @@ func TestPublishExtraInfo_InvalidInput(t *testing.T) {
 func TestScheduledPublisher(t *testing.T) {
 	log := logger.New(slog.LevelInfo, io.Discard)
 
+	// 在主测试协程中准备数据，避免密钥生成耗时影响调度，或在后台调用 t.Fatal。
+	descriptor := createTestDescriptor(t)
+	secondPublish := make(chan struct{})
 	var publishCount int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&publishCount, 1)
+		if atomic.AddInt32(&publishCount, 1) == 2 {
+			close(secondPublish)
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
@@ -469,7 +474,7 @@ func TestScheduledPublisher(t *testing.T) {
 	var generateCallCount int32
 	generateFunc := func() (*ServerDescriptor, *ExtraInfoDescriptor, error) {
 		atomic.AddInt32(&generateCallCount, 1)
-		return createTestDescriptor(t), nil, nil
+		return descriptor, nil, nil
 	}
 
 	scheduler := NewScheduledPublisher(pub, 50*time.Millisecond, generateFunc, log)
@@ -480,9 +485,12 @@ func TestScheduledPublisher(t *testing.T) {
 		t.Fatalf("Start failed: %v", err)
 	}
 
-	// Wait for at least 2 publish cycles
-	time.Sleep(150 * time.Millisecond)
-
+	// 初次发布完成后才会启动定时器，直接等待第二次请求到达本机服务器。
+	select {
+	case <-secondPublish:
+	case <-time.After(5 * time.Second):
+		t.Error("等待定时发布超时")
+	}
 	scheduler.Stop()
 
 	// Should have at least 2 publishes (initial + 1 scheduled)
