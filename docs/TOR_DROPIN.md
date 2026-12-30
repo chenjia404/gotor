@@ -48,6 +48,10 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 ### 控制器接入
 
+支持控制器传入 `--Key Value` 或 `--Key=Value`。配置 `ControlPort auto`、`SocksPort auto` 时由内核在监听时选择端口。`GETCONF` 保留 `auto`，`GETINFO net/listeners/control` 和 `net/listeners/socks` 返回实际监听地址。监听失败会向启动者报告错误。
+
+`ControlPortWriteToFile` 可指向控制器预建的空文件。控制口写入 `PORT=地址:端口`，正常退出时只删除本进程写入且内容未变的记录。支持认证后的 `TAKEOWNERSHIP` 和 `DROPOWNERSHIP`。任一仍持有所有权的连接断开时触发退出，其他连接放弃所有权不会影响它。已认证的长连接不因空闲 30 秒断开。
+
 客户端的 ControlPort 和 ControlSocket 等待控制器先发送 `PROTOCOLINFO 1`，连接后不主动发送问候行。认证方法和 Cookie 路径在同一条 AUTH 行中返回。口令使用带双引号的字符串或十六进制编码。成功的 `GETINFO` 在所有数据行后返回 `250 OK`。
 
 直接使用 Go 控制库时，`control.NewTorServer` 采用上述格式。原有 `NewServer*` 构造函数保留旧的问候行和应答格式。已通过本机 TCP 上的 bine 控制器测试 SAFECOOKIE、HASHEDPASSWORD 和连续查询。

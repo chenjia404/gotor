@@ -50,7 +50,7 @@ func FormatModules() string {
 
 // SocksEnabled 表示需要启动 SOCKS（TCP 端口或 unix socket）。
 func (c *Config) SocksEnabled() bool {
-	return c != nil && (c.SocksPort > 0 || c.SocksUnixPath != "")
+	return c != nil && (c.SocksPortAuto || c.SocksPort > 0 || c.SocksUnixPath != "")
 }
 
 // HTTPTunnelEnabled 表示需要启动 HTTP CONNECT 隧道。
@@ -60,7 +60,22 @@ func (c *Config) HTTPTunnelEnabled() bool {
 
 // ControlEnabled 表示需要启动控制口（TCP 端口或 ControlSocket）。
 func (c *Config) ControlEnabled() bool {
-	return c != nil && (c.ControlPort > 0 || c.ControlSocket != "")
+	return c != nil && (c.ControlPortAuto || c.ControlPort > 0 || c.ControlSocket != "")
+}
+
+// SocksPortValue 和 ControlPortValue 返回配置值，运行端口由 GETINFO 单独查询。
+func (c *Config) SocksPortValue() string {
+	if c.SocksPortAuto {
+		return "auto"
+	}
+	return fmt.Sprint(c.SocksPort)
+}
+
+func (c *Config) ControlPortValue() string {
+	if c.ControlPortAuto {
+		return "auto"
+	}
+	return fmt.Sprint(c.ControlPort)
 }
 
 // EnsureControlAuth 在 CLI 路径上：只要控制口会监听且尚无认证，就启用 CookieAuthentication。
@@ -119,9 +134,10 @@ func DumpConfig(cfg *Config, mode string) string {
 		k, v string
 	}
 	all := []pair{
-		{"SocksPort", fmt.Sprintf("%d", cfg.SocksPort)},
+		{"SocksPort", cfg.SocksPortValue()},
 		{"SocksListenAddr", cfg.SocksListenAddr},
-		{"ControlPort", fmt.Sprintf("%d", cfg.ControlPort)},
+		{"ControlPort", cfg.ControlPortValue()},
+		{"ControlPortWriteToFile", cfg.ControlPortWriteToFile},
 		{"ControlListenAddr", cfg.ControlListenAddr},
 		{"ControlSocket", cfg.ControlSocket},
 		{"SocksUnixPath", cfg.SocksUnixPath},

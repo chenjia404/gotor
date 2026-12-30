@@ -29,6 +29,8 @@ type Server struct {
 	address      string
 	network      string // tcp 或 unix
 	listener     net.Listener
+	portFile     string
+	portFileInfo os.FileInfo
 	logger       *logger.Logger
 	clientGetter ClientInfoGetter
 	password     string // 明文口令（非标准扩展）
@@ -139,6 +141,7 @@ type connection struct {
 	reader               *bufio.Reader
 	writer               *bufio.Writer
 	authenticated        bool
+	ownsProcess          bool
 	events               map[string]bool // subscribed events
 	safeCookieClientHash []byte          // AUTHCHALLENGE 后期望的 ClientHash
 	mu                   sync.Mutex
@@ -227,8 +230,14 @@ func (s *Server) Start() error {
 		}
 	}
 
+	if err := s.writePortFile(listener.Addr()); err != nil {
+		_ = listener.Close()
+		return fmt.Errorf("写入控制端口文件失败: %w", err)
+	}
+	s.connsMu.Lock()
 	s.listener = listener
-	s.logger.Info("Control protocol server listening", "address", s.address)
+	s.connsMu.Unlock()
+	s.logger.Info("Control protocol server listening", "address", listener.Addr())
 
 	// Accept connections in background
 	s.wg.Add(1)
@@ -298,6 +307,7 @@ func (s *Server) Stop() error {
 
 	// Wait for goroutines
 	s.wg.Wait()
+	s.removePortFile()
 
 	s.logger.Info("Control protocol server stopped")
 	return nil
@@ -354,6 +364,9 @@ func (s *Server) handleConnection(netConn net.Conn) {
 		s.connsMu.Lock()
 		delete(s.conns, netConn)
 		s.connsMu.Unlock()
+		if conn.ownsProcess && s.ctx.Err() == nil && s.onShutdown != nil {
+			go s.onShutdown()
+		}
 	}()
 
 	if !s.torProtocol {
@@ -368,8 +381,12 @@ func (s *Server) handleConnection(netConn net.Conn) {
 		default:
 		}
 
-		// Set read deadline (AUDIT-014)
-		if err := netConn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		// 已认证的控制器可能长时间只订阅事件，不能因空闲而丢失进程所有权。
+		deadline := time.Now().Add(30 * time.Second)
+		if s.torProtocol && conn.isAuthenticated() {
+			deadline = time.Time{}
+		}
+		if err := netConn.SetReadDeadline(deadline); err != nil {
 			s.logger.Error("Failed to set read deadline", "error", err)
 			return
 		}
@@ -432,6 +449,15 @@ func (s *Server) handleCommand(conn *connection, line string) {
 		s.handleProtocolInfo(conn, args)
 	case "SIGNAL":
 		s.handleSignal(conn, args)
+	case "TAKEOWNERSHIP", "DROPOWNERSHIP":
+		if !conn.isAuthenticated() {
+			conn.writeReply(514, "Authentication required")
+		} else if len(args) != 0 {
+			conn.writeReply(512, "Unexpected argument")
+		} else {
+			conn.ownsProcess = cmd == "TAKEOWNERSHIP"
+			conn.writeReply(250, "OK")
+		}
 	case "MAPADDRESS":
 		s.handleMapAddress(conn, args)
 	default:
@@ -679,6 +705,12 @@ func (s *Server) handleGetInfo(conn *connection, args []string) {
 		if code != 250 {
 			conn.writeReply(code, msg)
 			return
+		}
+		if s.torProtocol && strings.HasPrefix(key, "net/listeners/") && value != "" {
+			if filepath.IsAbs(value) {
+				value = "unix:" + value
+			}
+			value = strconv.Quote(value)
 		}
 		if strings.Contains(value, "\n") {
 			replies = append(replies, plusDataReply(key, value)...)

@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	bine "github.com/cretz/bine/control"
+	"github.com/cretz/bine/tor"
+	"github.com/opd-ai/go-tor/internal/privatefile"
 )
 
 // 从二进制入口验证控制器与代理共用一个客户端，退出时不能残留进程或 PID 文件。
@@ -22,6 +25,14 @@ func TestGotorControllerLifecycle(t *testing.T) {
 	exe := filepath.Join(dir, "gotor.exe")
 	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
 		t.Fatalf("构建 gotor 失败 %v %s", err, out)
+	}
+	t.Run("AutoPort", func(t *testing.T) {
+		testControllerDiscovery(t, exe)
+	})
+	if official := os.Getenv("GOTOR_TEST_TOR"); official != "" {
+		t.Run("OfficialAutoPort", func(t *testing.T) {
+			testControllerDiscovery(t, official)
+		})
 	}
 	for _, signal := range []string{"SHUTDOWN", "HALT"} {
 		t.Run(signal, func(t *testing.T) {
@@ -87,6 +98,59 @@ func TestGotorControllerLifecycle(t *testing.T) {
 			t.Fatal("启动失败时原身份被改写")
 		}
 	})
+}
+
+// 直接使用外部控制器的启动流程，不预留端口，不代生成控制口文件。
+func testControllerDiscovery(t *testing.T, exe string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir := filepath.Join(t.TempDir(), "controller data")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	proc, err := tor.Start(ctx, &tor.StartConf{ExePath: exe, DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if proc.Process != nil {
+			_ = proc.Close()
+		}
+	}()
+	files, err := filepath.Glob(filepath.Join(dir, "control-port-*"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("控制端口文件数量不符 %d %v", len(files), err)
+	}
+	data, err := os.ReadFile(files[0])
+	addr := fmt.Sprintf("127.0.0.1:%d", proc.ControlPort)
+	if err != nil || proc.ControlPort == 0 || strings.TrimSpace(string(data)) != "PORT="+addr {
+		t.Fatalf("控制端口文件与实际连接不一致 %v", err)
+	}
+	if exe != os.Getenv("GOTOR_TEST_TOR") {
+		if err := privatefile.Check(files[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := proc.Control.GetConf("ControlPort", "SocksPort", "DisableNetwork")
+	if err != nil || len(cfg) != 3 || cfg[0].Val != "auto" || cfg[1].Val != "auto" || cfg[2].Val != "1" {
+		t.Fatalf("控制器配置回读失败 %v %v", cfg, err)
+	}
+	info, err := proc.Control.GetInfo("net/listeners/control")
+	if err != nil || len(info) != 1 || info[0].Val != addr {
+		t.Fatalf("控制监听地址不匹配 %v %v", info, err)
+	}
+	for _, cmd := range []string{"TAKEOWNERSHIP", "DROPOWNERSHIP", "DROPOWNERSHIP"} {
+		if _, err := proc.Control.SendRequest("%s", cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := proc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(files[0]); !os.IsNotExist(err) {
+		t.Fatal("正常退出后残留控制端口文件")
+	}
 }
 
 func testControllerLifecycle(t *testing.T, exe, signal string) {

@@ -466,6 +466,15 @@ func (s *Server) SetMetrics(m *metrics.Metrics) {
 
 // ListenAndServe starts the SOCKS5 server
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	if err := s.Start(ctx); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return s.Shutdown(context.Background())
+}
+
+// Start 同步绑定再启动接收协程，地址冲突必须在主程序报告就绪前返回。
+func (s *Server) Start(ctx context.Context) error {
 	s.logger.Info("Starting SOCKS5 server", "address", s.address)
 
 	network := "tcp"
@@ -495,24 +504,32 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		}
 	}
 
-	// Use mutex to protect listener assignment
 	s.mu.Lock()
+	select {
+	case <-s.shutdown:
+		s.mu.Unlock()
+		_ = listener.Close()
+		return net.ErrClosed
+	default:
+	}
+	if s.listener != nil {
+		s.mu.Unlock()
+		_ = listener.Close()
+		return fmt.Errorf("SOCKS 已启动")
+	}
 	s.listener = listener
 	s.mu.Unlock()
 
 	// Signal that listener is ready
 	close(s.listenerReady)
 
-	s.logger.Info("SOCKS5 server listening", "address", s.address)
+	s.logger.Info("SOCKS5 server listening", "address", listener.Addr())
 
 	// Accept connections
 	go s.acceptLoop(ctx)
 
-	// Wait for context cancellation
-	<-ctx.Done()
-
-	// Shutdown
-	return s.Shutdown(context.Background())
+	context.AfterFunc(ctx, func() { _ = s.Shutdown(context.Background()) })
+	return nil
 }
 
 // acceptLoop accepts incoming connections
@@ -1399,6 +1416,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 		// Close listener
 		s.closeListener.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
 			if s.listener != nil {
 				if err := s.listener.Close(); err != nil {
 					s.logger.Error("Failed to close listener", "function", "Shutdown", "error", err)
@@ -1679,6 +1698,11 @@ func (s *Server) sendDNSReplyHostname(conn net.Conn, status byte, hostname strin
 func (s *Server) ListenerAddr() net.Addr {
 	// Wait for listener to be ready
 	<-s.listenerReady
+	return s.BoundAddr()
+}
+
+// BoundAddr 在监听前返回 nil，查询状态时不等待启动。
+func (s *Server) BoundAddr() net.Addr {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

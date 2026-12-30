@@ -198,8 +198,21 @@ func ParseCLIWithStdin(args []string, stdin io.Reader) (*CLIResult, error) {
 			}
 			leg.logLevel, leg.logLevelSet = strings.ToLower(args[i+1]), true
 			i += 2
-		case strings.HasPrefix(a, "-") && !isTorrcKeyLookalike(a):
-			return nil, fmt.Errorf("unknown flag: %s", a)
+		case strings.HasPrefix(a, "-"):
+			// 外部控制器通常以 --Key Value 形式传入配置。保留参数边界及覆盖顺序。
+			key, value, inline := strings.Cut(strings.TrimPrefix(a, "--"), "=")
+			if !strings.HasPrefix(a, "--") || !isTorrcKeyLookalike(key) {
+				return nil, fmt.Errorf("unknown flag: %s", a)
+			}
+			if !inline {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+					return nil, fmt.Errorf("%s requires a value", a)
+				}
+				i++
+				value = args[i]
+			}
+			positional = append(positional, "--"+key, value)
+			i++
 		default:
 			positional = append(positional, a)
 			i++
@@ -284,9 +297,12 @@ func isNotExistErr(err error) bool {
 
 func applyLegacyOverrides(cfg *Config, leg legacyOverrides) {
 	if leg.socksSet {
+		cfg.SocksPortAuto = false
+		cfg.SocksUnixPath = ""
 		cfg.SocksPort = leg.socksPort
 	}
 	if leg.controlSet {
+		cfg.ControlPortAuto = false
 		cfg.ControlPort = leg.controlPort
 	}
 	if leg.metricsSet {
@@ -305,6 +321,11 @@ func applyLegacyOverrides(cfg *Config, leg legacyOverrides) {
 }
 
 func isTorrcKeyLookalike(a string) bool {
+	for _, key := range KnownTorrcOptions() {
+		if key == a {
+			return true
+		}
+	}
 	return false
 }
 
@@ -329,6 +350,13 @@ func applyPositionalOverrides(cfg *Config, args []string) error {
 	st := &loadState{}
 	for i := 0; i < len(args); {
 		key := args[i]
+		if option, ok := strings.CutPrefix(key, "--"); ok && i+1 < len(args) {
+			if err := processConfigOption(cfg, option, args[i+1], st); err != nil {
+				return fmt.Errorf("command-line %s: %w", option, err)
+			}
+			i += 2
+			continue
+		}
 		if strings.HasPrefix(key, "-") {
 			return fmt.Errorf("unexpected argument: %s", key)
 		}
@@ -367,7 +395,7 @@ func looksLikeTorrcKey(s string) bool {
 // KnownTorrcOptions 列出 gotor 已识别的 torrc 键（--list-torrc-options）。
 func KnownTorrcOptions() []string {
 	return []string{
-		"SocksPort", "SocksListenAddress", "ControlPort", "ControlSocket", "DataDirectory",
+		"SocksPort", "SocksListenAddress", "ControlPort", "ControlSocket", "ControlPortWriteToFile", "DataDirectory",
 		"CacheDirectory", "PidFile", "RunAsDaemon", "ClientOnly", "DisableNetwork",
 		"HTTPTunnelPort", "DNSPort",
 		"CookieAuthentication", "CookieAuthFile", "HashedControlPassword", "ControlPassword",

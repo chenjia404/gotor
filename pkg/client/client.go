@@ -243,10 +243,10 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 		controlHost = "127.0.0.1"
 	}
 	controlAddr := net.JoinHostPort(controlHost, strconv.Itoa(cfg.ControlPort))
-	if cfg.ControlSocket != "" && cfg.ControlPort <= 0 {
+	if cfg.ControlSocket != "" && !cfg.ControlPortAuto && cfg.ControlPort <= 0 {
 		controlAddr = cfg.ControlSocket
 	}
-	if ip := net.ParseIP(controlHost); ip != nil && !ip.IsLoopback() && cfg.ControlPort > 0 {
+	if ip := net.ParseIP(controlHost); ip != nil && !ip.IsLoopback() && (cfg.ControlPort > 0 || cfg.ControlPortAuto) {
 		log.Warn("ControlPort 绑定非回环地址，必须启用 Cookie 或口令认证", "addr", controlAddr)
 	}
 	cfg.EnsureControlAuth()
@@ -262,7 +262,8 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 	}
 	client.controlServer = control.NewTorServer(controlAddr, &clientStatsAdapter{client: client}, auth, log)
 	client.controlServer.SetAddressMap(addresses)
-	if cfg.ControlSocket != "" && cfg.ControlPort <= 0 {
+	client.controlServer.SetPortFile(cfg.ControlPortWriteToFile)
+	if cfg.ControlSocket != "" && !cfg.ControlPortAuto && cfg.ControlPort <= 0 {
 		client.controlServer.SetNetwork("unix")
 	}
 	client.controlServer.SetNewnymHandler(func() {
@@ -417,22 +418,16 @@ func (c *Client) Start(ctx context.Context) error {
 		}
 	}
 
-	// Step 5: Start SOCKS5 proxy server
+	// 监听失败时，释放已占用的端口、控制文件和后台任务。
+	defer func() {
+		if !started {
+			_ = c.Stop()
+		}
+	}()
 	if c.config.SocksEnabled() {
-		c.logger.Info("Starting SOCKS5 proxy server", "port", c.config.SocksPort, "unix", c.config.SocksUnixPath)
-		c.wg.Add(1)
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					c.logger.Error("SOCKS5 server goroutine panic recovered", "panic", r)
-					c.logger.Debug("Panic stack trace", "stack", string(debug.Stack()))
-				}
-			}()
-			defer c.wg.Done()
-			if err := c.socksServer.ListenAndServe(ctx); err != nil {
-				c.logger.Error("SOCKS5 server error", "error", err)
-			}
-		}()
+		if err := c.socksServer.Start(ctx); err != nil {
+			return fmt.Errorf("启动 SOCKS5 监听失败: %w", err)
+		}
 	} else {
 		c.logger.Info("SocksPort disabled (0 and no unix socket)")
 	}
@@ -1094,10 +1089,21 @@ func (c *Client) GetStats() Stats {
 		dirPort = c.config.DirPort
 	}
 
+	socksPort, controlPort := c.config.SocksPort, c.config.ControlPort
+	if c.config.SocksPortAuto {
+		if a, ok := c.socksServer.BoundAddr().(*net.TCPAddr); ok {
+			socksPort = a.Port
+		}
+	}
+	if c.config.ControlPortAuto {
+		if a, ok := c.controlServer.BoundAddr().(*net.TCPAddr); ok {
+			controlPort = a.Port
+		}
+	}
 	stats := Stats{
 		ActiveCircuits:      len(c.circuits),
-		SocksPort:           c.config.SocksPort,
-		ControlPort:         c.config.ControlPort,
+		SocksPort:           socksPort,
+		ControlPort:         controlPort,
 		DataDir:             c.config.DataDirectory,
 		CircuitBuilds:       m.CircuitBuilds.Value(),
 		CircuitBuildSuccess: m.CircuitBuildSuccess.Value(),
@@ -1109,8 +1115,8 @@ func (c *Client) GetStats() Stats {
 		ConnectionAttempts:  m.ConnectionAttempts.Value(),
 		ConnectionRetries:   m.ConnectionRetries.Value(),
 		UptimeSeconds:       m.Uptime.Value(),
-		SocksListener:       listenerFromConfig(c.config.SocksListenAddr, c.config.SocksPort, c.config.SocksUnixPath, c.config.SocksUnixPath != ""),
-		ControlListener:     listenerFromConfig(c.config.ControlListenAddr, c.config.ControlPort, c.config.ControlSocket, c.config.ControlSocket != "" && c.config.ControlPort <= 0),
+		SocksListener:       listenerFromConfig(c.config.SocksListenAddr, socksPort, c.config.SocksUnixPath, c.config.SocksUnixPath != ""),
+		ControlListener:     listenerFromConfig(c.config.ControlListenAddr, controlPort, c.config.ControlSocket, c.config.ControlSocket != "" && controlPort <= 0),
 		HTTPTunnelListener:  c.httpTunnelListener(),
 		DNSListener:         listenerFromConfig(c.config.DNSPortListenAddr, c.config.DNSPort, "", false),
 		ORListener:          orDirListener(c.config.ORListenAddr, orPort),
@@ -1516,9 +1522,11 @@ func (p *clientConfigProvider) GetConfigValue(key string) (string, bool) {
 	switch key {
 	// Network settings
 	case "SocksPort":
-		return fmt.Sprintf("%d", cfg.SocksPort), true
+		return cfg.SocksPortValue(), true
 	case "ControlPort":
-		return fmt.Sprintf("%d", cfg.ControlPort), true
+		return cfg.ControlPortValue(), true
+	case "ControlPortWriteToFile":
+		return cfg.ControlPortWriteToFile, true
 	case "HTTPTunnelPort":
 		return fmt.Sprintf("%d", cfg.HTTPTunnelPort), true
 	case "DNSPort":

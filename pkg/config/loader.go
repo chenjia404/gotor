@@ -197,6 +197,9 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 	case "ControlPort":
 		return parseControlPort(cfg, value)
 
+	case "ControlPortWriteToFile":
+		cfg.ControlPortWriteToFile = value
+
 	case "DataDirectory":
 		cfg.DataDirectory = value
 
@@ -820,12 +823,14 @@ func parseSocksPort(cfg *Config, value string) error {
 	if len(fields) == 0 {
 		return fmt.Errorf("empty SocksPort")
 	}
+	cfg.SocksPortAuto = false
+	cfg.SocksUnixPath = ""
 	addrPort := fields[0]
 	if strings.HasPrefix(addrPort, "unix:") {
 		cfg.SocksUnixPath = strings.TrimPrefix(addrPort, "unix:")
 		cfg.SocksPort = 0
 	} else if strings.EqualFold(addrPort, "auto") {
-		cfg.SocksPort = autoconfig.FindAvailablePort(9050)
+		cfg.SocksPort, cfg.SocksPortAuto = 0, true
 	} else if strings.Contains(addrPort, ":") {
 		host, portStr, err := splitHostPortLoose(addrPort)
 		if err != nil {
@@ -833,7 +838,7 @@ func parseSocksPort(cfg *Config, value string) error {
 		}
 		cfg.SocksListenAddr = host
 		if strings.EqualFold(portStr, "auto") {
-			cfg.SocksPort = autoconfig.FindAvailablePort(9050)
+			cfg.SocksPort, cfg.SocksPortAuto = 0, true
 		} else {
 			p, err := strconv.Atoi(portStr)
 			if err != nil {
@@ -886,6 +891,7 @@ func parseControlPort(cfg *Config, value string) error {
 	if len(fields) == 0 {
 		return fmt.Errorf("empty ControlPort")
 	}
+	cfg.ControlPortAuto = false
 	addrPort := fields[0]
 	if strings.HasPrefix(addrPort, "unix:") {
 		cfg.ControlSocket = strings.TrimPrefix(addrPort, "unix:")
@@ -893,7 +899,7 @@ func parseControlPort(cfg *Config, value string) error {
 		return nil
 	}
 	if strings.EqualFold(addrPort, "auto") {
-		cfg.ControlPort = autoconfig.FindAvailablePort(9051)
+		cfg.ControlPort, cfg.ControlPortAuto = 0, true
 		return nil
 	}
 	if strings.Contains(addrPort, ":") {
@@ -902,6 +908,10 @@ func parseControlPort(cfg *Config, value string) error {
 			return fmt.Errorf("invalid ControlPort: %w", err)
 		}
 		cfg.ControlListenAddr = host
+		if strings.EqualFold(portStr, "auto") {
+			cfg.ControlPort, cfg.ControlPortAuto = 0, true
+			return nil
+		}
 		p, err := strconv.Atoi(portStr)
 		if err != nil {
 			return fmt.Errorf("invalid ControlPort port: %s", portStr)
@@ -1274,8 +1284,11 @@ func SaveToFile(path string, cfg *Config) error {
 
 	// Network settings
 	fmt.Fprintf(writer, "# Network Settings\n")
-	fmt.Fprintf(writer, "SocksPort %d\n", cfg.SocksPort)
-	fmt.Fprintf(writer, "ControlPort %d\n", cfg.ControlPort)
+	fmt.Fprintf(writer, "SocksPort %s\n", cfg.SocksPortValue())
+	fmt.Fprintf(writer, "ControlPort %s\n", cfg.ControlPortValue())
+	if cfg.ControlPortWriteToFile != "" {
+		fmt.Fprintf(writer, "ControlPortWriteToFile %s\n", cfg.ControlPortWriteToFile)
+	}
 	fmt.Fprintf(writer, "DataDirectory %s\n\n", cfg.DataDirectory)
 
 	// Circuit settings
