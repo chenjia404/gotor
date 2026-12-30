@@ -929,41 +929,23 @@ func (e *Extension) receiveCreated2(ctx context.Context, conn CellConnection) (*
 	}
 }
 
-// receiveExtended2 waits for and receives an EXTENDED2 relay cell
+// receiveExtended2 直接使用建路上下文等待，停网或关机时立即退出。
 func (e *Extension) receiveExtended2(ctx context.Context) (*cell.RelayCell, error) {
-	// Create a timeout for receiving the response
-	timeout := 30 * time.Second
-	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
+	timeoutCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	e.logger.Debug("Waiting for EXTENDED2 relay cell", "circuit_id", e.circuit.ID)
-
-	// Wait for EXTENDED2 relay cell
 	for {
-		select {
-		case <-timeoutCtx.Done():
-			return nil, fmt.Errorf("timeout waiting for EXTENDED2: %w", timeoutCtx.Err())
-		default:
-			receivedCell, err := e.circuit.ReceiveRelayCellTimeout(1 * time.Second)
-			if err != nil {
-				// Check if it's a timeout - if so, continue waiting
-				if err == context.DeadlineExceeded {
-					continue
-				}
-				return nil, fmt.Errorf("failed to receive relay cell: %w", err)
-			}
-
-			// Check if it's the EXTENDED2 we're waiting for
-			if receivedCell.Command == cell.RelayExtended2 {
-				e.logger.Debug("Received EXTENDED2 relay cell", "circuit_id", e.circuit.ID)
-				return receivedCell, nil
-			}
-
-			// Log unexpected cells
-			e.logger.Warn("Received unexpected relay cell while waiting for EXTENDED2",
-				"command", receivedCell.Command,
-				"circuit_id", e.circuit.ID)
+		received, err := e.circuit.ReceiveRelayCell(timeoutCtx)
+		if err != nil {
+			return nil, fmt.Errorf("等待 EXTENDED2 失败: %w", err)
 		}
+		if err := timeoutCtx.Err(); err != nil {
+			return nil, fmt.Errorf("等待 EXTENDED2 失败: %w", err)
+		}
+		if received.Command == cell.RelayExtended2 {
+			return received, nil
+		}
+		e.logger.Warn("等待 EXTENDED2 时收到其他信元", "command", received.Command, "circuit_id", e.circuit.ID)
 	}
 }
 
