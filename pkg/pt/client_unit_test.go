@@ -255,7 +255,9 @@ func TestPerformHandshake_CMETHODError(t *testing.T) {
 	// Write error response in background
 	go func() {
 		time.Sleep(100 * time.Millisecond)
+		fmt.Fprintln(writer, "VERSION 1")
 		fmt.Fprintln(writer, "CMETHOD-ERROR obfs4 failed to initialize")
+		fmt.Fprintln(writer, "CMETHODS DONE")
 		writer.Close()
 	}()
 
@@ -333,6 +335,7 @@ func TestPerformHandshake_Success(t *testing.T) {
 	// Write successful handshake in background
 	go func() {
 		time.Sleep(100 * time.Millisecond)
+		fmt.Fprintln(writer, "VERSION 1")
 		fmt.Fprintln(writer, "CMETHOD obfs4 socks5 127.0.0.1:1234")
 		fmt.Fprintln(writer, "CMETHODS DONE")
 		writer.Close()

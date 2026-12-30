@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -120,15 +119,10 @@ func TestManagedClient_BuildEnvironment(t *testing.T) {
 		}
 	}
 
-	hasOptCert := false
 	for _, envVar := range env {
 		if strings.HasPrefix(envVar, "TOR_PT_OPT_CERT=") {
-			hasOptCert = true
-			break
+			t.Error("连接参数不应出现在子进程环境中")
 		}
-	}
-	if !hasOptCert {
-		t.Error("Environment missing TOR_PT_OPT_CERT")
 	}
 }
 
@@ -273,7 +267,6 @@ func TestManagedClient_Integration(t *testing.T) {
 	}
 
 	mockPT := createMockPT(t)
-	defer os.Remove(mockPT)
 
 	config := TransportConfig{
 		BinaryPath: mockPT,
@@ -301,38 +294,37 @@ func TestManagedClient_Integration(t *testing.T) {
 	if len(methods) == 0 {
 		t.Error("Methods() returned empty after handshake")
 	}
+	cancel()
+	select {
+	case <-client.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("插件未随启动上下文退出")
+	}
+	if client.IsRunning() || len(client.Methods()) != 0 {
+		t.Fatal("进程退出后仍保留旧的监听端口")
+	}
+	if err := client.Start(t.Context()); err != nil {
+		t.Fatal("重新启动插件失败", err)
+	}
 }
 
 func createMockPT(t *testing.T) string {
-	tmpDir := t.TempDir()
-	mockScript := filepath.Join(tmpDir, "mock-pt")
-
-	script := `#!/bin/sh
-set -e
-trap 'exit 0' TERM INT
-echo "VERSION 1"
-echo "CMETHOD obfs4 socks5 127.0.0.1:9999"
-echo "CMETHODS DONE"
-while true; do sleep 0.5; done
-`
-
-	if err := os.WriteFile(mockScript, []byte(script), 0o755); err != nil {
-		t.Fatalf("Failed to create mock PT: %v", err)
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mock-pt.exe")
+	if output, err := exec.Command("go", "build", "-o", path, "./testdata/client").CombinedOutput(); err != nil {
+		t.Fatalf("编译测试插件失败: %v, %s", err, output)
 	}
-
-	return mockScript
+	return path
 }
 
 func TestManagedClient_Close(t *testing.T) {
 	client, _ := NewManagedClient(TransportConfig{
-		BinaryPath: "/usr/bin/test",
+		BinaryPath: createMockPT(t),
+		StateDir:   t.TempDir(),
 	})
-
-	client.mu.Lock()
-	client.running = true
-	client.cmd = exec.Command("sleep", "1")
-	client.cmd.Start()
-	client.mu.Unlock()
+	if err := client.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := client.Close(); err != nil {
 		t.Errorf("Close() error = %v", err)

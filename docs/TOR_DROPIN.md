@@ -33,6 +33,12 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 `--list-fingerprint` 在 `DataDirectory/keys` 无身份钥时**报错退出**（不静默写钥；生成请用 `--keygen`）。
 `--allow-missing-torrc` **仅**在文件不存在时忽略；权限/解析失败仍退出。
 
+### 传输插件库的验证范围
+
+`pkg/pt/obfs4` 支持独立的 obfs4proxy 和 Lyrebird。客户端按 [Tor 的逐连接参数规范](https://spec.torproject.org/pt-spec/per-connection-args.html) 通过 SOCKS 传递参数，仅读取回环地址上的插件端口。直接使用 `pkg/pt` 时可用 `TransportConfig.Method` 指定方法。若插件提供多个方法且未指定方法，拨号会报错。使用完客户端后需调用 `Close` 释放子进程。
+
+设置 `GOTOR_TEST_LYREBIRD` 为可信的本机 Lyrebird 可执行文件绝对路径，运行 `go test -count=1 -v ./pkg/pt/obfs4 -run TestLyrebirdLoopback`。测试使用临时状态目录和本机回环端口，核对两个插件进程间的双向数据。未设置该变量时跳过此项。此测试只覆盖插件库，二进制的 `UseBridges`、`Bridge` 和 `ClientTransportPlugin` 仍仅解析配置，不能依靠这些选项限制实际出站路径。
+
 ### 库 API 与二进制默认不同
 
 `DefaultConfig()`（库）行为不变：自动选空闲端口、`~/.config/go-tor`。

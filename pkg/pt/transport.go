@@ -56,6 +56,9 @@ type ServerTransport interface {
 
 // TransportConfig holds configuration for a pluggable transport.
 type TransportConfig struct {
+	// Method 指定客户端请求和拨号使用的传输方法。留空时仅允许自动选取唯一的方法。
+	Method string
+
 	// BinaryPath is the path to the PT executable.
 	BinaryPath string
 

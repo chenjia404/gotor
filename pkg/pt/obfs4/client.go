@@ -1,20 +1,12 @@
-// Package obfs4 implements the obfs4 pluggable transport client.
-//
-// obfs4 is a transport protocol that obscures traffic patterns and content
-// to evade censorship. It uses the ntor handshake variant for key exchange
-// and AES-GCM for encryption with IAT (inter-arrival time) obfuscation.
-//
-// This implementation wraps external obfs4proxy binary as a managed PT process,
-// following the pt-spec.txt IPC protocol. It uses the existing PT infrastructure
-// in pkg/pt to manage the obfs4proxy subprocess.
-//
-// Specification: https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/obfs4/-/blob/HEAD/doc/obfs4-spec.txt
+// Package obfs4 使用托管的外部传输插件建立 obfs4 连接。
 package obfs4
 
 import (
 	"context"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/opd-ai/go-tor/pkg/pt"
@@ -24,13 +16,11 @@ import (
 type Client struct {
 	config        ClientConfig
 	managedClient *pt.ManagedClient
-	started       bool
 }
 
 // ClientConfig holds configuration for obfs4 client.
 type ClientConfig struct {
-	// BinaryPath is the path to obfs4proxy executable.
-	// If empty, uses discovery to find obfs4proxy.
+	// BinaryPath 留空时依次查找 obfs4proxy 和 Lyrebird。
 	BinaryPath string
 
 	// Cert is the bridge's obfs4 certificate (node-id and public-key).
@@ -54,20 +44,21 @@ func NewClient(config ClientConfig) (*Client, error) {
 		return nil, fmt.Errorf("obfs4: certificate is required")
 	}
 
-	// Discover obfs4proxy if not specified
+	// 优先使用已有的独立插件，也支持 Tor Expert Bundle 中的 Lyrebird。
 	if config.BinaryPath == "" {
 		discovered := pt.DiscoverCommonPTs()
-		obfs4Path, ok := discovered["obfs4proxy"]
-		if !ok {
-			return nil, fmt.Errorf("obfs4: obfs4proxy binary not found (install obfs4proxy)")
+		config.BinaryPath = discovered["obfs4proxy"]
+		if config.BinaryPath == "" {
+			config.BinaryPath = discovered["lyrebird"]
 		}
-		config.BinaryPath = obfs4Path
+		if config.BinaryPath == "" {
+			return nil, fmt.Errorf("obfs4: 未找到 obfs4proxy 或 lyrebird")
+		}
 	}
 
 	if config.StateDir == "" {
-		config.StateDir = "/tmp/obfs4-state"
+		config.StateDir = filepath.Join(os.TempDir(), "obfs4-state")
 	}
-
 	if config.DialTimeout == 0 {
 		config.DialTimeout = 30 * time.Second
 	}
@@ -79,6 +70,7 @@ func NewClient(config ClientConfig) (*Client, error) {
 
 	// Create managed PT client
 	ptConfig := pt.TransportConfig{
+		Method:     "obfs4",
 		BinaryPath: config.BinaryPath,
 		StateDir:   config.StateDir,
 		Options:    options,
@@ -102,30 +94,18 @@ func (c *Client) Name() string {
 
 // Start initializes the obfs4 transport by launching obfs4proxy.
 func (c *Client) Start(ctx context.Context) error {
-	if c.started {
-		return nil
-	}
-
 	if err := c.managedClient.Start(ctx); err != nil {
 		return fmt.Errorf("obfs4: failed to start PT process: %w", err)
 	}
 
-	c.started = true
 	return nil
 }
 
-// Dial establishes an obfs4 connection to the specified address.
-// The obfs4proxy process must be started first via Start().
+// Dial 按需启动插件，拨号超时只约束当前连接。
 func (c *Client) Dial(ctx context.Context, address string) (net.Conn, error) {
-	if !c.started {
-		if err := c.Start(ctx); err != nil {
-			return nil, err
-		}
-	}
-
-	// Dial through the managed PT client
-	// The managed client provides a SOCKS proxy that handles obfs4 protocol
-	conn, err := c.managedClient.Dial(ctx, address)
+	ctx, cancel := context.WithTimeout(ctx, c.config.DialTimeout)
+	defer cancel()
+	conn, err := c.managedClient.StartAndDial(ctx, address)
 	if err != nil {
 		return nil, fmt.Errorf("obfs4: dial failed: %w", err)
 	}
@@ -135,7 +115,6 @@ func (c *Client) Dial(ctx context.Context, address string) (net.Conn, error) {
 
 // Close closes the client transport and terminates obfs4proxy process.
 func (c *Client) Close() error {
-	c.started = false
 	return c.managedClient.Close()
 }
 

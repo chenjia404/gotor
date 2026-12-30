@@ -7,26 +7,26 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/opd-ai/go-tor/pkg/errors"
 	"github.com/opd-ai/go-tor/pkg/logger"
-	"github.com/opd-ai/go-tor/pkg/security"
 )
 
-// ManagedClient represents a client-side pluggable transport managed as an external process.
-// It implements the PT version 2 IPC protocol per pt-spec.txt.
+// ManagedClient 通过版本 1 的 IPC 协议管理客户端传输插件。
 type ManagedClient struct {
-	config TransportConfig
-	cmd    *exec.Cmd
-	stdout io.ReadCloser
-	stderr io.ReadCloser
+	lifecycle sync.Mutex
+	done      chan struct{}
+	config    TransportConfig
+	cmd       *exec.Cmd
+	stdout    io.ReadCloser
+	stderr    io.ReadCloser
 
 	methods map[string]*MethodInfo
 	mu      sync.RWMutex
@@ -58,146 +58,147 @@ func (mc *ManagedClient) Name() string {
 	return strings.TrimSuffix(name, ".exe")
 }
 
-// Start launches the PT process and performs IPC handshake.
+// Start 只在协商成功后开放拨号，失败或退出后清除上一进程的端口。
 func (mc *ManagedClient) Start(ctx context.Context) error {
-	mc.mu.Lock()
+	return mc.start(ctx, ctx)
+}
 
-	if mc.running {
-		mc.mu.Unlock()
+func (mc *ManagedClient) start(ctx, lifetime context.Context) error {
+	mc.lifecycle.Lock()
+	defer mc.lifecycle.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if mc.IsRunning() {
 		return nil
 	}
-
 	if err := os.MkdirAll(mc.config.StateDir, 0o700); err != nil {
-		mc.mu.Unlock()
-		return errors.Wrap(errors.CategoryNetwork, errors.SeverityHigh, "failed to create state directory", err)
+		return fmt.Errorf("创建 PT 状态目录失败: %w", err)
 	}
-
-	mc.cmd = exec.CommandContext(ctx, mc.config.BinaryPath) // #nosec G204 -- PT 二进制由配置指定
-	mc.cmd.Env = mc.buildEnvironment()
-
-	stdout, err := mc.cmd.StdoutPipe()
+	cmd := exec.CommandContext(lifetime, mc.config.BinaryPath) // #nosec G204 -- PT 二进制由配置指定
+	cmd.Env = mc.buildEnvironment()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		mc.mu.Unlock()
-		return errors.Wrap(errors.CategoryNetwork, errors.SeverityHigh, "failed to create stdout pipe", err)
+		return err
 	}
-	mc.stdout = stdout
-
-	stderr, err := mc.cmd.StderrPipe()
+	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		mc.mu.Unlock()
-		return errors.Wrap(errors.CategoryNetwork, errors.SeverityHigh, "failed to create stderr pipe", err)
+		_ = stdout.Close()
+		return err
 	}
-	mc.stderr = stderr
-
-	if err := mc.cmd.Start(); err != nil {
-		mc.mu.Unlock()
+	if err := cmd.Start(); err != nil {
 		return errors.Wrap(errors.CategoryNetwork, errors.SeverityHigh, "failed to start PT process", err)
 	}
-
-	mc.running = true
-	mc.log.Info("PT process started", "binary", mc.config.BinaryPath, "pid", mc.cmd.Process.Pid)
-
-	// Unlock before handshake to avoid deadlock when parseCMethod tries to acquire lock
-	mc.mu.Unlock()
-
-	go mc.readStderr()
-
+	mc.stdout, mc.stderr = stdout, stderr
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		mc.readStderr()
+	}()
 	if err := mc.performHandshake(ctx); err != nil {
+		_ = cmd.Process.Kill()
+		<-stderrDone
+		_ = cmd.Wait()
 		mc.mu.Lock()
-		_ = mc.cmd.Process.Kill()
-		mc.running = false
+		clear(mc.methods)
 		mc.mu.Unlock()
 		return errors.Wrap(errors.CategoryProtocol, errors.SeverityHigh, "PT handshake failed", err)
 	}
-
+	done := make(chan struct{})
+	mc.mu.Lock()
+	mc.cmd, mc.done, mc.running = cmd, done, true
+	mc.mu.Unlock()
+	go func() {
+		// 握手后插件仍可输出状态。持续排空管道，避免插件因输出阻塞。
+		_, _ = io.Copy(io.Discard, stdout)
+		<-stderrDone
+		_ = cmd.Wait()
+		mc.mu.Lock()
+		mc.running = false
+		clear(mc.methods)
+		close(done)
+		mc.mu.Unlock()
+	}()
 	return nil
 }
 
-// buildEnvironment constructs the environment variables for the PT process per pt-spec.txt.
+// 连接参数随 SOCKS 请求发送，避免写入进程环境或继承上层的服务端配置。
 func (mc *ManagedClient) buildEnvironment() []string {
-	env := []string{
-		"TOR_PT_MANAGED_TRANSPORT_VER=1",
-		"TOR_PT_STATE_LOCATION=" + mc.config.StateDir,
-		"TOR_PT_CLIENT_TRANSPORTS=*", // Request all available transports
+	method := mc.config.Method
+	if method == "" {
+		method = "*"
 	}
-
+	var env []string
+	for _, entry := range os.Environ() {
+		if len(entry) < 7 || !strings.EqualFold(entry[:7], "TOR_PT_") {
+			env = append(env, entry)
+		}
+	}
+	env = append(env,
+		"TOR_PT_MANAGED_TRANSPORT_VER=1",
+		"TOR_PT_STATE_LOCATION="+mc.config.StateDir,
+		"TOR_PT_CLIENT_TRANSPORTS="+method,
+	)
 	if mc.config.ProxyURL != "" {
 		env = append(env, "TOR_PT_PROXY="+mc.config.ProxyURL)
 	}
-
-	for key, value := range mc.config.Options {
-		env = append(env, fmt.Sprintf("TOR_PT_OPT_%s=%s", strings.ToUpper(key), value))
-	}
-
-	return append(os.Environ(), env...)
+	return env
 }
 
-// performHandshake reads the PT's stdout and parses CMETHOD lines.
+// performHandshake 对单个方法的失败容许其他方法继续协商。
 func (mc *ManagedClient) performHandshake(ctx context.Context) error {
 	timeoutCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-
-	scanner := bufio.NewScanner(mc.stdout)
-	type scanResult struct {
-		line string
-		err  error
-		eof  bool
-	}
-	ch := make(chan scanResult, 1)
-	go func() {
-		for scanner.Scan() {
-			select {
-			case ch <- scanResult{line: scanner.Text()}:
-			case <-timeoutCtx.Done():
-				return
+	stdout := mc.stdout
+	stop := context.AfterFunc(timeoutCtx, func() { _ = stdout.Close() })
+	defer stop()
+	scanner := bufio.NewScanner(stdout)
+	version, proxy := false, mc.config.ProxyURL == ""
+	for scanner.Scan() {
+		line := scanner.Text()
+		kind, rest, _ := strings.Cut(line, " ")
+		switch kind {
+		case "VERSION-ERROR", "ENV-ERROR", "PROXY-ERROR":
+			return fmt.Errorf("PT 协商失败: %s", kind)
+		case "VERSION":
+			if version || rest != "1" {
+				return fmt.Errorf("无效的 PT 协议版本")
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			select {
-			case ch <- scanResult{err: err}:
-			case <-timeoutCtx.Done():
+			version = true
+		case "PROXY":
+			if !version || rest != "DONE" {
+				return fmt.Errorf("PT 上游代理未就绪")
 			}
-			return
-		}
-		select {
-		case ch <- scanResult{eof: true}:
-		case <-timeoutCtx.Done():
-		}
-	}()
-
-	for {
-		select {
-		case <-timeoutCtx.Done():
-			if ctx.Err() != nil {
-				return ctx.Err()
+			proxy = true
+		case "CMETHOD":
+			if !version || !proxy {
+				return fmt.Errorf("PT 协商顺序错误")
 			}
-			return fmt.Errorf("PT handshake timeout")
-		case r := <-ch:
-			if r.err != nil {
-				return r.err
+			if err := mc.parseCMethod(line); err != nil {
+				return err
 			}
-			if r.eof {
-				return fmt.Errorf("PT handshake timeout")
+		case "CMETHOD-ERROR":
+			name, _, _ := strings.Cut(rest, " ")
+			if name == mc.config.Method {
+				return fmt.Errorf("PT 指定的方法启动失败")
 			}
-			line := r.line
-			mc.log.Debug("PT stdout", "line", line)
-
-			if strings.HasPrefix(line, "CMETHOD-ERROR") {
-				return fmt.Errorf("PT reported error: %s", line)
+		case "CMETHODS":
+			if rest != "DONE" || !version || !proxy || len(mc.Methods()) == 0 {
+				return fmt.Errorf("PT 未提供可用的传输方法")
 			}
-
-			if strings.HasPrefix(line, "CMETHOD") {
-				if err := mc.parseCMethod(line); err != nil {
-					mc.log.Warn("Failed to parse CMETHOD", "line", line, "error", err)
-				}
-			}
-
-			if strings.HasPrefix(line, "CMETHODS DONE") {
-				mc.log.Info("PT handshake complete", "methods", len(mc.methods))
-				return nil
-			}
+			return timeoutCtx.Err()
 		}
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if timeoutCtx.Err() != nil {
+		return fmt.Errorf("PT handshake timeout")
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return io.ErrUnexpectedEOF
 }
 
 // parseCMethod parses a CMETHOD line: CMETHOD <methodname> socks5 <address>
@@ -207,6 +208,13 @@ func (mc *ManagedClient) parseCMethod(line string) error {
 		return fmt.Errorf("invalid CMETHOD format: %s", line)
 	}
 
+	if mc.config.Method != "" && parts[1] != mc.config.Method {
+		return nil
+	}
+	addr, err := netip.ParseAddrPort(parts[3])
+	if err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 {
+		return fmt.Errorf("PT 客户端须提供本机回环地址及有效端口")
+	}
 	method := &MethodInfo{
 		Name:    parts[1],
 		Address: parts[3],
@@ -239,12 +247,18 @@ func (mc *ManagedClient) parseCMethod(line string) error {
 	return nil
 }
 
-// readStderr consumes stderr output in background.
+// 持续消费标准错误，避免将插件输出中的敏感参数写入日志。
 func (mc *ManagedClient) readStderr() {
-	scanner := bufio.NewScanner(mc.stderr)
-	for scanner.Scan() {
-		mc.log.Debug("PT stderr", "line", scanner.Text())
+	_, _ = io.Copy(io.Discard, mc.stderr)
+}
+
+// StartAndDial 按需启动共享插件。单次拨号上下文只约束启动握手和拨号，
+// 连接返回后由 Close 管理进程，取消一次拨号不应关闭其他连接。
+func (mc *ManagedClient) StartAndDial(ctx context.Context, address string) (net.Conn, error) {
+	if err := mc.start(ctx, context.WithoutCancel(ctx)); err != nil {
+		return nil, err
 	}
+	return mc.Dial(ctx, address)
 }
 
 // Dial connects through the pluggable transport.
@@ -255,77 +269,37 @@ func (mc *ManagedClient) Dial(ctx context.Context, address string) (net.Conn, er
 		return nil, fmt.Errorf("PT not ready")
 	}
 
+	if len(mc.methods) != 1 {
+		mc.mu.RUnlock()
+		return nil, fmt.Errorf("PT 返回多个方法，请显式指定 Method")
+	}
 	var method *MethodInfo
 	for _, m := range mc.methods {
 		method = m
-		break
 	}
 	mc.mu.RUnlock()
 
-	dialer := &net.Dialer{}
-	socksConn, err := dialer.DialContext(ctx, "tcp", method.Address)
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", method.Address)
 	if err != nil {
 		return nil, errors.Wrap(errors.CategoryNetwork, errors.SeverityHigh, "failed to connect to PT SOCKS", err)
 	}
-
-	if method.SOCKSVersion == 5 {
-		if err := mc.socks5Handshake(socksConn, address); err != nil {
-			_ = socksConn.Close()
-			return nil, err
-		}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	switch method.SOCKSVersion {
+	case 5:
+		err = mc.socks5Handshake(conn, address)
+	case 4:
+		err = mc.socks4Handshake(conn, address)
+	default:
+		err = fmt.Errorf("不支持的 PT SOCKS 版本")
 	}
-
-	return socksConn, nil
-}
-
-// socks5Handshake performs SOCKS5 handshake to connect through PT.
-func (mc *ManagedClient) socks5Handshake(conn net.Conn, address string) error {
-	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		return err
+	if !stop() || ctx.Err() != nil {
+		err = ctx.Err()
 	}
-
-	resp := make([]byte, 2)
-	if _, err := io.ReadFull(conn, resp); err != nil {
-		return err
-	}
-	if resp[0] != 0x05 || resp[1] != 0x00 {
-		return fmt.Errorf("SOCKS5 auth failed")
-	}
-
-	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return err
+		_ = conn.Close()
+		return nil, err
 	}
-
-	portNum, err := strconv.Atoi(port)
-	if err != nil {
-		return fmt.Errorf("invalid SOCKS port: %w", err)
-	}
-
-	if len(host) > 255 {
-		return fmt.Errorf("SOCKS hostname too long: %d", len(host))
-	}
-	if portNum < 0 || portNum > 65535 {
-		return fmt.Errorf("invalid SOCKS port: %d", portNum)
-	}
-	p := security.PortUint16(portNum)
-	req := []byte{0x05, 0x01, 0x00, 0x03, security.ByteLen(len(host))}
-	req = append(req, []byte(host)...)
-	req = append(req, security.Uint16HighByte(p), security.Uint16LowByte(p))
-
-	if _, err := conn.Write(req); err != nil {
-		return err
-	}
-
-	reply := make([]byte, 10)
-	if _, err := io.ReadFull(conn, reply[:4]); err != nil {
-		return err
-	}
-	if reply[1] != 0x00 {
-		return fmt.Errorf("SOCKS5 connect failed: %d", reply[1])
-	}
-
-	return nil
+	return conn, nil
 }
 
 // Methods returns available transport method names.
@@ -366,22 +340,18 @@ func (mc *ManagedClient) IsRunning() bool {
 	return mc.running
 }
 
-// Close terminates the PT process.
+// Close 等待子进程和管道读协程结束，允许之后重新启动。
 func (mc *ManagedClient) Close() error {
+	mc.lifecycle.Lock()
+	defer mc.lifecycle.Unlock()
 	mc.mu.Lock()
-	defer mc.mu.Unlock()
-
-	if !mc.running {
-		return nil
+	cmd, done := mc.cmd, mc.done
+	mc.cmd, mc.done, mc.running = nil, nil, false
+	clear(mc.methods)
+	mc.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		<-done
 	}
-
-	mc.running = false
-
-	if mc.cmd != nil && mc.cmd.Process != nil {
-		_ = mc.cmd.Process.Kill()
-		_ = mc.cmd.Wait()
-		mc.log.Info("PT process terminated", "binary", mc.config.BinaryPath)
-	}
-
 	return nil
 }

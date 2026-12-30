@@ -18,7 +18,7 @@ var PTBinaryPaths = []string{
 // DiscoverPT searches for a PT binary in common locations.
 // It returns the full path to the PT binary if found.
 func DiscoverPT(name string) (string, error) {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(name), ".exe") {
 		name = name + ".exe"
 	}
 

@@ -2,12 +2,17 @@ package obfs4
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
+
+	"github.com/opd-ai/go-tor/pkg/pt"
 )
 
 func TestNewClient(t *testing.T) {
+	// 自动发现是否成功取决于本机已安装的插件，单独用临时路径验证。
 	tests := []struct {
 		name    string
 		config  ClientConfig
@@ -30,16 +35,6 @@ func TestNewClient(t *testing.T) {
 			},
 			wantErr: true,
 		},
-		{
-			name: "auto discover binary",
-			config: ClientConfig{
-				Cert:     "dGVzdGNlcnRpZmljYXRl",
-				IATMode:  1,
-				StateDir: "/tmp/test-obfs4",
-			},
-			// May fail if obfs4proxy not installed, but shouldn't panic
-			wantErr: true,
-		},
 	}
 
 	for _, tt := range tests {
@@ -56,6 +51,26 @@ func TestNewClient(t *testing.T) {
 				t.Errorf("Client.Name() = %v, want obfs4", client.Name())
 			}
 		})
+	}
+}
+
+func TestDiscoverLyrebird(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lyrebird")
+	if runtime.GOOS == "windows" {
+		path += ".exe"
+	}
+	if err := os.WriteFile(path, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(path))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	old := pt.PTBinaryPaths
+	pt.PTBinaryPaths = nil
+	t.Cleanup(func() { pt.PTBinaryPaths = old })
+	client, err := NewClient(ClientConfig{Cert: "test"})
+	if err != nil || client.config.BinaryPath != path {
+		t.Fatalf("未找到测试目录中的 Lyrebird: %v", err)
 	}
 }
 

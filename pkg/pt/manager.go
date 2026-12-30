@@ -169,16 +169,11 @@ func (m *Manager) monitorClient(name string, client *ManagedClient) {
 			return
 		case <-ticker.C:
 			client.mu.RLock()
-			running := client.running
-			cmd := client.cmd
+			exited := !client.running && client.cmd != nil
 			client.mu.RUnlock()
 
-			if !running {
-				continue
-			}
-
-			if cmd != nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() {
-				m.log.Warn("PT client exited", "name", name, "exit_code", cmd.ProcessState.ExitCode())
+			if exited {
+				m.log.Warn("PT 客户端已退出", "name", name)
 
 				if m.config.MaxRestarts > 0 && restartCount >= m.config.MaxRestarts {
 					m.log.Error("PT client max restarts exceeded", "name", name, "count", restartCount)
@@ -188,7 +183,11 @@ func (m *Manager) monitorClient(name string, client *ManagedClient) {
 				restartCount++
 				m.log.Info("Restarting PT client", "name", name, "attempt", restartCount)
 
-				time.Sleep(m.config.RestartDelay)
+				select {
+				case <-m.ctx.Done():
+					return
+				case <-time.After(m.config.RestartDelay):
+				}
 
 				if err := client.Start(m.ctx); err != nil {
 					m.log.Error("Failed to restart PT client", "name", name, "error", err)
