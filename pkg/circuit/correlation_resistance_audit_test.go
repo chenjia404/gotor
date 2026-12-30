@@ -11,8 +11,10 @@ import (
 	"math"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/crypto"
 )
 
@@ -84,41 +86,50 @@ func TestCorrelationResistance_EntryExitTiming(t *testing.T) {
 	})
 
 	t.Run("BurstDetection", func(t *testing.T) {
-		// ATTACK VECTOR: Adversary detects traffic bursts to correlate entry/exit
-		// DEFENSE: SENDME flow control prevents perfect burst correlation
+		// 检查发送窗口对突发数据的约束，避免用本地加密耗时推断发送间隔。
+		synctest.Test(t, func(t *testing.T) {
+			const burst, available = 50, 20
+			circ := NewCircuit(2)
+			setupCircuitCrypto(t, circ, 3)
+			sender := &soakCellSender{}
+			circ.SetConnection(sender)
+			circ.SetState(StateOpen)
+			circ.packageWindow = available
+			done := make(chan error, 1)
+			go func() {
+				for i := 0; i < burst; i++ {
+					rc, err := cell.NewRelayCell(1, cell.RelayData, make([]byte, 498))
+					if err == nil {
+						err = circ.SendRelayCell(rc)
+					}
+					if err != nil {
+						done <- err
+						return
+					}
+				}
+				done <- nil
+			}()
 
-		circ := NewCircuit(2)
-		circ.SetState(StateOpen)
-		setupCircuitCrypto(t, circ, 3)
-
-		// Simulate burst: 50 cells in rapid succession
-		burstSize := 50
-		entryBurstStart := time.Now()
-
-		for i := 0; i < burstSize; i++ {
-			data := make([]byte, 498)
-			if _, err := rand.Read(data); err != nil {
-				t.Fatalf("Failed to generate random data: %v", err)
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("窗口耗尽时发送应等待，实际已返回 %v", err)
+			default:
 			}
-			_ = circ.encryptForward(data)
-		}
-
-		entryBurstDuration := time.Since(entryBurstStart)
-
-		// In production, SENDME flow control would pace this burst
-		// For this test, verify processing adds non-zero delay
-		if entryBurstDuration < 1*time.Microsecond {
-			t.Error("Burst processed instantaneously - no delay introduced")
-		}
-
-		// Verify burst is not transmitted as single atomic operation
-		// (Multi-hop routing introduces per-hop delays)
-		avgCellTime := entryBurstDuration / time.Duration(burstSize)
-		if avgCellTime < 1*time.Nanosecond {
-			t.Errorf("Suspiciously fast cell processing: %v/cell", avgCellTime)
-		}
-
-		t.Logf("Burst processing: %v total, %v/cell average", entryBurstDuration, avgCellTime)
+			if sender.n != available {
+				t.Errorf("窗口耗尽前发送了 %d 个数据单元，期望 %d", sender.n, available)
+			}
+			circ.incrementPackageWindow()
+			synctest.Wait()
+			select {
+			case err := <-done:
+				if err != nil || sender.n != burst {
+					t.Fatalf("窗口恢复后共发送 %d 个数据单元，期望 %d，错误 %v", sender.n, burst, err)
+				}
+			default:
+				t.Fatal("补充窗口后未立即唤醒发送方")
+			}
+		})
 	})
 }
 

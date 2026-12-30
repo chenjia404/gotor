@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/opd-ai/go-tor/pkg/cell"
@@ -398,35 +399,22 @@ func TestHandlePaddingCell(t *testing.T) {
 }
 
 func TestAddRandomTimingDelay(t *testing.T) {
-	// Test with valid range
-	start := time.Now()
-	AddRandomTimingDelay(10*time.Millisecond, 50*time.Millisecond)
-	elapsed := time.Since(start)
-
-	if elapsed < 10*time.Millisecond {
-		t.Errorf("Delay too short: %v < 10ms", elapsed)
-	}
-	if elapsed > 100*time.Millisecond { // Allow some slack
-		t.Errorf("Delay too long: %v > 100ms", elapsed)
-	}
-
-	// Test with invalid range (should return immediately)
-	start = time.Now()
-	AddRandomTimingDelay(50*time.Millisecond, 10*time.Millisecond)
-	elapsed = time.Since(start)
-
-	if elapsed > 10*time.Millisecond {
-		t.Errorf("Invalid range should not delay: %v", elapsed)
-	}
-
-	// Test with zero max
-	start = time.Now()
-	AddRandomTimingDelay(0, 0)
-	elapsed = time.Since(start)
-
-	if elapsed > 10*time.Millisecond {
-		t.Errorf("Zero range should not delay: %v", elapsed)
-	}
+	// 虚拟时钟只计入实际请求的休眠时间，排除系统计时精度和调度延迟。
+	synctest.Test(t, func(t *testing.T) {
+		for i := 0; i < 32; i++ {
+			start := time.Now()
+			AddRandomTimingDelay(10*time.Millisecond, 50*time.Millisecond)
+			if elapsed := time.Since(start); elapsed < 10*time.Millisecond || elapsed >= 50*time.Millisecond {
+				t.Fatalf("延时 %v 超出 [10ms, 50ms) 范围", elapsed)
+			}
+		}
+		start := time.Now()
+		AddRandomTimingDelay(50*time.Millisecond, 10*time.Millisecond)
+		AddRandomTimingDelay(0, 0)
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("无效范围产生了 %v 延时", elapsed)
+		}
+	})
 }
 
 func TestPaddingMachineShouldSendPadding(t *testing.T) {
