@@ -1084,8 +1084,9 @@ func (c *Client) GetStats() Stats {
 	// Get guard statistics
 	guardStats := c.guardManager.GetStats()
 
-	// Get metrics snapshot
-	metricsSnap := c.metrics.Snapshot()
+	// 控制口只需要电路、连接和运行时间，避免每次查询都采集全进程内存统计。
+	m := c.metrics
+	m.UpdateUptime()
 
 	orPort, dirPort := 0, 0
 	if c.config != nil && !c.config.ClientOnly {
@@ -1098,16 +1099,16 @@ func (c *Client) GetStats() Stats {
 		SocksPort:           c.config.SocksPort,
 		ControlPort:         c.config.ControlPort,
 		DataDir:             c.config.DataDirectory,
-		CircuitBuilds:       metricsSnap.CircuitBuilds,
-		CircuitBuildSuccess: metricsSnap.CircuitBuildSuccess,
-		CircuitBuildFailure: metricsSnap.CircuitBuildFailure,
-		CircuitBuildTimeAvg: metricsSnap.CircuitBuildTimeAvg,
-		CircuitBuildTimeP95: metricsSnap.CircuitBuildTimeP95,
+		CircuitBuilds:       m.CircuitBuilds.Value(),
+		CircuitBuildSuccess: m.CircuitBuildSuccess.Value(),
+		CircuitBuildFailure: m.CircuitBuildFailure.Value(),
+		CircuitBuildTimeAvg: m.CircuitBuildTime.Mean(),
+		CircuitBuildTimeP95: m.CircuitBuildTime.Percentile(0.95),
 		GuardsActive:        guardStats.TotalGuards,
 		GuardsConfirmed:     guardStats.ConfirmedGuards,
-		ConnectionAttempts:  metricsSnap.ConnectionAttempts,
-		ConnectionRetries:   metricsSnap.ConnectionRetries,
-		UptimeSeconds:       metricsSnap.UptimeSeconds,
+		ConnectionAttempts:  m.ConnectionAttempts.Value(),
+		ConnectionRetries:   m.ConnectionRetries.Value(),
+		UptimeSeconds:       m.Uptime.Value(),
 		SocksListener:       listenerFromConfig(c.config.SocksListenAddr, c.config.SocksPort, c.config.SocksUnixPath, c.config.SocksUnixPath != ""),
 		ControlListener:     listenerFromConfig(c.config.ControlListenAddr, c.config.ControlPort, c.config.ControlSocket, c.config.ControlSocket != "" && c.config.ControlPort <= 0),
 		HTTPTunnelListener:  c.httpTunnelListener(),

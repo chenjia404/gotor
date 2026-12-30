@@ -1379,7 +1379,17 @@ func TestGetStatsWithMetrics(t *testing.T) {
 	client.RecordBytesRead(1000)
 	client.RecordBytesWritten(2000)
 
+	client.metrics.RecordCircuitBuild(true, 12*time.Millisecond)
+	client.metrics.RecordCircuitBuild(false, 40*time.Millisecond)
+	client.metrics.RecordConnection(true, 3)
+	want := client.metrics.Snapshot()
 	stats3 := client.GetStats()
+	if stats3.CircuitBuilds != want.CircuitBuilds || stats3.CircuitBuildSuccess != want.CircuitBuildSuccess ||
+		stats3.CircuitBuildFailure != want.CircuitBuildFailure || stats3.CircuitBuildTimeAvg != want.CircuitBuildTimeAvg ||
+		stats3.CircuitBuildTimeP95 != want.CircuitBuildTimeP95 || stats3.ConnectionAttempts != want.ConnectionAttempts ||
+		stats3.ConnectionRetries != want.ConnectionRetries || stats3.UptimeSeconds < want.UptimeSeconds {
+		t.Fatal("控制口返回的指标与完整快照不一致")
+	}
 	if stats3.SocksPort != 29106 {
 		t.Errorf("Expected SocksPort 29106, got %d", stats3.SocksPort)
 	}

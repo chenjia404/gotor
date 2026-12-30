@@ -297,6 +297,11 @@ func DefaultConfig() *Config {
 		controlPort = autoconfig.FindAvailablePort(controlPort + 1)
 	}
 
+	return baseConfig(dataDir, socksPort, controlPort)
+}
+
+// 构造默认配置时不探测端口。只有库的自动选端口入口和显式 auto 需要尝试绑定。
+func baseConfig(dataDir string, socksPort, controlPort int) *Config {
 	return &Config{
 		SocksPort:                        socksPort,
 		SocksListenAddr:                  "127.0.0.1",
@@ -734,11 +739,9 @@ func (c *Config) Clone() *Config {
 // DataDirectory 为 ~/.tor（Windows: %APPDATA%\tor）；CacheDirectory 默认等于 DataDirectory。
 // 不得替代 DefaultConfig()：库测试依赖自动选端口与 ~/.config/go-tor。
 func DefaultCLIConfig() *Config {
-	cfg := DefaultConfig()
-	cfg.SocksPort = 9050
-	cfg.ControlPort = 0
+	// DumpConfig 和控制端口状态查询也走这里，读取默认值不能打开套接字。
+	cfg := baseConfig(defaultTorDataDir(), 9050, 0)
 	cfg.AllowUnauthenticatedControl = false
-	cfg.DataDirectory = defaultTorDataDir()
 	if cfg.CacheDirectory == "" {
 		cfg.CacheDirectory = cfg.DataDirectory
 	}
