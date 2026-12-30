@@ -48,6 +48,12 @@ func DefaultCircuitPoolConfig() *CircuitPoolConfig {
 
 // NewCircuitPool creates a new circuit pool
 func NewCircuitPool(cfg *CircuitPoolConfig, builder CircuitBuilder, log *logger.Logger) *CircuitPool {
+	return NewCircuitPoolWithContext(context.Background(), cfg, builder, log)
+}
+
+// NewCircuitPoolWithContext 让预建任务与客户端同时收到取消信号。
+// Close 仍负责等待任务结束并释放已入池的电路。
+func NewCircuitPoolWithContext(parent context.Context, cfg *CircuitPoolConfig, builder CircuitBuilder, log *logger.Logger) *CircuitPool {
 	if cfg == nil {
 		cfg = DefaultCircuitPoolConfig()
 	}
@@ -55,7 +61,7 @@ func NewCircuitPool(cfg *CircuitPoolConfig, builder CircuitBuilder, log *logger.
 		log = logger.NewDefault()
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 
 	p := &CircuitPool{
 		circuits:         make([]*circuit.Circuit, 0, cfg.MaxCircuits),

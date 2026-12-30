@@ -171,6 +171,9 @@ func (c *Client) fetchMicrodescriptorBatch(ctx context.Context, digests []string
 
 	var lastErr error
 	for _, base := range sources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		md, err := c.fetchMicrodescriptorsFromAuthority(ctx, base+urlPath)
 		if err != nil {
 			lastErr = err

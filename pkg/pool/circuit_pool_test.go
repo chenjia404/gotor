@@ -19,6 +19,30 @@ func mockCircuitBuilder(ctx context.Context) (*circuit.Circuit, error) {
 	return circ, nil
 }
 
+func TestPrebuildStopsWithParent(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started, stopped := make(chan struct{}), make(chan struct{})
+	p := NewCircuitPoolWithContext(ctx, DefaultCircuitPoolConfig(), func(build context.Context) (*circuit.Circuit, error) {
+		close(started)
+		<-build.Done()
+		close(stopped)
+		return nil, build.Err()
+	}, nil)
+	defer p.Close()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("预建未启动")
+	}
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("预建任务仍在等待电路池关闭")
+	}
+}
+
 func TestCircuitPoolCreation(t *testing.T) {
 	log := logger.NewDefault()
 	cfg := DefaultCircuitPoolConfig()

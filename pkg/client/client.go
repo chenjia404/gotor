@@ -416,7 +416,7 @@ func (c *Client) startServices(ctx context.Context) error {
 			PrebuildEnabled: true,
 			RebuildInterval: 30 * time.Second,
 		}
-		c.circuitPool = pool.NewCircuitPool(poolCfg, c.circuitBuilderFunc(), c.logger)
+		c.circuitPool = pool.NewCircuitPoolWithContext(ctx, poolCfg, c.circuitBuilderFunc(), c.logger)
 
 		// Wire circuit pool to SOCKS server for stream isolation
 		c.socksServer.SetCircuitPool(c.circuitPool)

@@ -454,6 +454,12 @@ func (c *Connection) ReceiveCellWithContext(ctx context.Context) (*cell.Cell, er
 		return nil, ctx.Err()
 	case res := <-resultCh:
 		if res.err != nil {
+			// 本端关闭连接会唤醒阻塞中的读操作，属于正常退出。
+			select {
+			case <-c.closeCh:
+				return nil, fmt.Errorf("连接已关闭: %w", res.err)
+			default:
+			}
 			if res.err == io.EOF {
 				c.logger.Info("Connection closed by remote")
 				_ = c.Close()

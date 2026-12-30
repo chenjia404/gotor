@@ -267,10 +267,9 @@ func (c *Circuit) Close() {
 	mux := c.mux
 	c.mux = nil
 	conn := c.conn
-	if c.relayReceiveChan != nil {
-		close(c.relayReceiveChan)
-		c.relayReceiveChan = nil
-	}
+	// 先阻止新投递，唤醒阻塞的发送者后再关闭队列。
+	queue := c.relayReceiveChan
+	c.relayReceiveChan = nil
 	c.mu.Unlock()
 
 	c.NotifyDestroyed(0)
@@ -288,6 +287,9 @@ func (c *Circuit) Close() {
 
 	c.deliverTimerMu.Lock()
 	defer c.deliverTimerMu.Unlock()
+	if queue != nil {
+		close(queue)
+	}
 	if c.deliverTimer != nil {
 		stopAndDrainTimer(c.deliverTimer)
 	}
@@ -1447,13 +1449,16 @@ func (c *Circuit) emitRelayCell(relayCell *cell.RelayCell, recordSendme, reserve
 // ReceiveRelayCell receives a relay cell from the circuit
 // This blocks until a relay cell is received or the context is cancelled
 func (c *Circuit) ReceiveRelayCell(ctx context.Context) (*cell.RelayCell, error) {
+	c.mu.RLock()
+	queue := c.relayReceiveChan
+	c.mu.RUnlock()
 	select {
 	case <-c.destroyCh:
 		c.mu.RLock()
 		reason := c.destroyReason
 		c.mu.RUnlock()
 		return nil, fmt.Errorf("circuit destroyed: reason=%d", reason)
-	case relayCell, ok := <-c.relayReceiveChan:
+	case relayCell, ok := <-queue:
 		if !ok {
 			return nil, fmt.Errorf("circuit closed")
 		}
@@ -1582,6 +1587,9 @@ func (c *Circuit) DeliverRelayCell(cellData *cell.Cell) error {
 }
 
 func (c *Circuit) enqueueRelayCell(relayCell *cell.RelayCell) error {
+	// 和 Close 互斥，避免拿到旧通道后向已关闭的队列写入。
+	c.deliverTimerMu.Lock()
+	defer c.deliverTimerMu.Unlock()
 	c.mu.RLock()
 	ch := c.relayReceiveChan
 	c.mu.RUnlock()
@@ -1590,11 +1598,12 @@ func (c *Circuit) enqueueRelayCell(relayCell *cell.RelayCell) error {
 	}
 	// Deliver to receive channel (non-blocking with timeout)
 	// AUDIT-MED-4 FIX: Use reusable timer instead of time.After to avoid GC pressure
-	c.deliverTimerMu.Lock()
-	defer c.deliverTimerMu.Unlock()
 	stopAndDrainTimer(c.deliverTimer)
 	c.deliverTimer.Reset(deliverRelayCellTimeout)
 	select {
+	case <-c.destroyCh:
+		stopAndDrainTimer(c.deliverTimer)
+		return fmt.Errorf("电路已销毁")
 	case ch <- relayCell:
 		stopAndDrainTimer(c.deliverTimer)
 		return nil
