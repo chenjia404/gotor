@@ -46,6 +46,8 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 直接使用 Go 控制库时，`control.NewTorServer` 采用上述格式。原有 `NewServer*` 构造函数保留旧的问候行和应答格式。已通过本机 TCP 上的 bine 控制器测试 SAFECOOKIE、HASHEDPASSWORD 和连续查询。
 
+即使 DataDirectory 是相对路径，控制器收到的 Cookie 文件名也是绝对路径。认证后发送 `SIGNAL SHUTDOWN` 或 `SIGNAL HALT` 会让命令行程序清理资源并退出，兼容 `INT` 和 `TERM` 别名。当前两种信号共用关闭流程。
+
 ### 地址映射
 
 认证后发送 `MAPADDRESS alias.test=target.test` 即可改变后续 SOCKS 和 HTTP CONNECT 的目标。发送 `MAPADDRESS alias.test=alias.test` 删除。可用 `0.0.0.0`、`::0` 和 `.` 请求分配 IPv4、IPv6 或以 `.virtual` 结尾的主机名。控制连接断开后映射继续有效，进程退出后清空。

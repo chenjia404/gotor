@@ -118,6 +118,8 @@ func main() {
 
 // run contains the main application logic
 func run(ctx context.Context, cfg *config.Config, log *logger.Logger) error {
+	ctx, requestShutdown := context.WithCancel(ctx)
+	defer requestShutdown()
 	// Display initialization message
 	log.Info("Initializing Tor client...")
 
@@ -127,6 +129,7 @@ func run(ctx context.Context, cfg *config.Config, log *logger.Logger) error {
 		return fmt.Errorf("failed to create Tor client: %w", err)
 	}
 
+	torClient.SetControlShutdownHandler(requestShutdown)
 	if !cfg.DisableNetwork {
 		log.Info("Bootstrapping Tor network connection...")
 		log.Info("This may take up to 90 seconds on first run (consensus download + circuits)")

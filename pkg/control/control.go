@@ -248,6 +248,14 @@ func (s *Server) ensureCookieFile() error {
 	if path == "" {
 		return fmt.Errorf("CookieAuthentication enabled but no CookieAuthFile/DataDirectory")
 	}
+	// 控制器可能从其他目录启动，PROTOCOLINFO 应给出实际写入的绝对路径。
+	if s.torProtocol {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		path = absolute
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -464,7 +472,7 @@ func (s *Server) handleSignal(conn *connection, args []string) {
 		s.logger.Info("SIGNAL CLEARDNSCACHE")
 	case "HEARTBEAT":
 		conn.writeReply(250, "OK")
-	case "SHUTDOWN", "HALT":
+	case "SHUTDOWN", "HALT", "INT", "TERM":
 		conn.writeReply(250, "OK")
 		s.logger.Info("SIGNAL " + sig)
 		if s.onShutdown != nil {

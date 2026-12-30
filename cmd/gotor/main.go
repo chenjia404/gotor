@@ -192,6 +192,8 @@ func printFingerprint(cfg *config.Config, kind string) error {
 }
 
 func run(ctx context.Context, cfg *config.Config, log *logger.Logger) error {
+	ctx, requestShutdown := context.WithCancel(ctx)
+	defer requestShutdown()
 	log.Info("starting gotor", "compat", config.VersionString(), "build_time", buildTime)
 
 	var relaySrv *relay.Server
@@ -216,6 +218,7 @@ func run(ctx context.Context, cfg *config.Config, log *logger.Logger) error {
 		return fmt.Errorf("create client: %w", err)
 	}
 
+	torClient.SetControlShutdownHandler(requestShutdown)
 	start := time.Now()
 	if err := torClient.Start(ctx); err != nil {
 		_ = torClient.Stop()
@@ -250,15 +253,13 @@ func run(ctx context.Context, cfg *config.Config, log *logger.Logger) error {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	select {
 	case sig := <-sigCh:
 		log.Info("signal received", "signal", sig.String())
 	case <-ctx.Done():
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_ = shutdownCtx
 	return torClient.Stop()
 }
 

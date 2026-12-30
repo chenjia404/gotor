@@ -288,6 +288,14 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 	return client, nil
 }
 
+// SetControlShutdownHandler 将控制口的关闭请求交给宿主处理，须在 Start 前设置。
+// 默认由客户端自行停止，接管后宿主负责调用 Stop 并释放其余资源。
+func (c *Client) SetControlShutdownHandler(handler func()) {
+	if handler != nil {
+		c.controlServer.SetShutdownHandler(handler)
+	}
+}
+
 // Start starts the Tor client and all its components
 func (c *Client) Start(ctx context.Context) error {
 	c.logger.Info("Starting Tor client")
