@@ -112,6 +112,12 @@ SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流
 
 即使 DataDirectory 是相对路径，控制器收到的 Cookie 文件名也是绝对路径。认证后发送 `SIGNAL SHUTDOWN` 或 `SIGNAL HALT` 会让命令行程序清理资源并退出，兼容 `INT` 和 `TERM` 别名。当前两种信号共用关闭流程。
 
+### 流和电路管理
+
+认证后通过 `GETINFO stream-status` 或 `SETEVENTS STREAM` 获取流编号。它在同一进程中连续分配，与电路内部的流号分开。SOCKS 出口请求从建流开始可见，HTTP CONNECT 和洋葱服务拨号在远端确认连接后可见。
+
+按 [Tor 控制命令](https://spec.torproject.org/control-spec/commands.html#closestream) 发送 `CLOSESTREAM <流编号> 6` 关闭指定连接。缺少参数返回 512，编号不存在或原因超出字节范围返回 552，已接受关闭返回 250。控制器可从 CLOSED 事件看到本地原因，向远端发送的结束消息使用 [通用原因](https://spec.torproject.org/tor-spec/closing-streams.html)。开启联网验收时可运行 `TestRealControlledClose` 检查事件、状态和应用端断开。
+
 ### 地址映射
 
 认证后发送 `MAPADDRESS alias.test=target.test` 即可改变后续 SOCKS 和 HTTP CONNECT 的目标。发送 `MAPADDRESS alias.test=alias.test` 删除。可用 `0.0.0.0`、`::0` 和 `.` 请求分配 IPv4、IPv6 或以 `.virtual` 结尾的主机名。控制连接断开后映射继续有效，进程退出后清空。

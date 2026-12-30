@@ -68,6 +68,8 @@ func (s State) String() string {
 type Stream struct {
 	ID           uint16
 	ControlID    uint32 // 控制口编号独立于电路内的 16 位流号。
+	stopControl  func()
+	stopReason   atomic.Uint32
 	CircuitID    uint32
 	Target       string
 	Port         uint16
@@ -483,8 +485,48 @@ type StreamSnapshot struct {
 	State     State
 }
 
-// ListSnapshots 返回未关闭流的快照。CLOSED 已从 map 删除的不会出现。
+// BindControl 在清理回调就绪后才向控制器公开流。
+func (m *Manager) BindControl(s *Stream, stop func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.byControl[s.ControlID] == s && s.stopReason.Load() == 0 {
+		s.stopControl = stop
+	}
+}
+
+// CloseByControlID 仅允许一个控制器领取关闭操作。回调会反向调用 RemoveStream，必须在锁外运行。
+func (m *Manager) CloseByControlID(id uint32, reason byte) bool {
+	m.mu.Lock()
+	s := m.byControl[id]
+	if s == nil || s.stopControl == nil {
+		m.mu.Unlock()
+		return false
+	}
+	stop := s.stopControl
+	s.stopControl = nil
+	s.stopReason.Store(uint32(reason) + 1)
+	m.mu.Unlock()
+	stop()
+	return true
+}
+
+// ControlCloseReason 区分控制器指定的零和未指定原因。
+func (s *Stream) ControlCloseReason() (byte, bool) {
+	n := s.stopReason.Load()
+	return byte(n - 1), n != 0
+}
+
+// ListSnapshots 返回未关闭流的快照。
 func (m *Manager) ListSnapshots() []StreamSnapshot {
+	return m.listSnapshots(false)
+}
+
+// ControlledSnapshots 仅返回能被控制命令定位和关闭的活动流。
+func (m *Manager) ControlledSnapshots() []StreamSnapshot {
+	return m.listSnapshots(true)
+}
+
+func (m *Manager) listSnapshots(controlled bool) []StreamSnapshot {
 	if m == nil {
 		return nil
 	}
@@ -492,7 +534,7 @@ func (m *Manager) ListSnapshots() []StreamSnapshot {
 	defer m.mu.RUnlock()
 	out := make([]StreamSnapshot, 0, len(m.streams))
 	for _, s := range m.streams {
-		if s == nil {
+		if s == nil || controlled && s.stopControl == nil {
 			continue
 		}
 		st := s.GetState()

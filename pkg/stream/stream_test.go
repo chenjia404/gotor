@@ -3,6 +3,8 @@ package stream
 import (
 	"context"
 	"io"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -304,6 +306,45 @@ func TestManagerConcurrentOperations(t *testing.T) {
 
 	if mgr.Count() != 10 {
 		t.Errorf("Expected 10 streams, got %d", mgr.Count())
+	}
+}
+
+func TestControlStreamCloseOnce(t *testing.T) {
+	m := NewManager(nil)
+	defer m.Close()
+	a, err := m.CreateStreamWithID(1, 10, "example.org", 443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateStreamWithID(1, 11, "example.org", 443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.ControlledSnapshots()) != 0 {
+		t.Fatal("尚未就绪的连接不应可见")
+	}
+	var wins atomic.Int32
+	m.BindControl(a, func() {
+		if reason, ok := a.ControlCloseReason(); !ok || reason != 6 {
+			t.Error("没有保留关闭原因")
+		}
+		if err := m.RemoveStream(10, 1); err != nil {
+			t.Error(err)
+		}
+	})
+	m.BindControl(b, func() { t.Error("误关其他电路上的流") })
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			if m.CloseByControlID(a.ControlID, 6) {
+				wins.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	left := m.ControlledSnapshots()
+	if wins.Load() != 1 || len(left) != 1 || left[0].ControlID != b.ControlID || m.CloseByControlID(a.ControlID, 6) {
+		t.Fatal("指定流必须恰好关闭一次，不能影响其他流")
 	}
 }
 

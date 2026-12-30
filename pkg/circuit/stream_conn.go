@@ -6,6 +6,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/opd-ai/go-tor/pkg/cell"
 )
 
 // StreamConn 把已 OpenStream 的电路流做成 net.Conn。
@@ -72,7 +74,7 @@ func (s *StreamConn) Read(p []byte) (int, error) {
 }
 
 func (s *StreamConn) Write(p []byte) (int, error) {
-	if s == nil || s.circ == nil {
+	if s == nil || s.circ == nil || s.ctx.Err() != nil {
 		return 0, io.ErrClosedPipe
 	}
 	if err := s.circ.WriteToStream(s.id, p); err != nil {
@@ -87,7 +89,8 @@ func (s *StreamConn) Close() error {
 	}
 	s.closeOnce.Do(func() {
 		s.cancel()
-		_ = s.circ.EndStream(s.id, 6)
+		// 发起端不向远端透露本地的具体关闭原因。
+		_ = s.circ.EndStream(s.id, cell.EndReasonMisc)
 		s.circ.ReleaseStreamID(s.id)
 		if s.onClose != nil {
 			s.onClose()

@@ -120,11 +120,12 @@ func (s *Server) trackDialStream(sc *circuit.StreamConn, circuitID uint32, host 
 	}
 	strm.SetState(stream.StateConnected)
 	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
-	s.publishStream(strm.ControlID, circuitID, "SUCCEEDED", target)
 	sc.AfterClose(func() {
 		_ = s.streamMgr.RemoveStream(circuitID, sid)
-		s.publishStream(strm.ControlID, circuitID, "CLOSED", target)
+		s.publishClosed(strm, target)
 	})
+	s.streamMgr.BindControl(strm, func() { _ = sc.Close() })
+	s.publishStream(strm.ControlID, circuitID, "SUCCEEDED", target)
 }
 
 // ListStreamSnapshots 返回 SOCKS / HTTP CONNECT 当前未关闭的流。
@@ -132,5 +133,25 @@ func (s *Server) ListStreamSnapshots() []stream.StreamSnapshot {
 	if s == nil || s.streamMgr == nil {
 		return nil
 	}
-	return s.streamMgr.ListSnapshots()
+	return s.streamMgr.ControlledSnapshots()
+}
+
+// CloseControlStream 关闭具体连接，不影响同一电路中的其他流。
+func (s *Server) CloseControlStream(id uint32, reason byte) bool {
+	return s != nil && s.streamMgr != nil && s.streamMgr.CloseByControlID(id, reason)
+}
+
+func (s *Server) publishClosed(strm *stream.Stream, target string) {
+	if reason, ok := strm.ControlCloseReason(); ok {
+		s.mu.Lock()
+		p, supports := s.eventPub.(interface {
+			PublishStreamClosed(uint32, uint32, string, byte)
+		})
+		s.mu.Unlock()
+		if supports {
+			p.PublishStreamClosed(strm.ControlID, strm.CircuitID, target, reason)
+			return
+		}
+	}
+	s.publishStream(strm.ControlID, strm.CircuitID, "CLOSED", target)
 }

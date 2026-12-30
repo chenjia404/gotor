@@ -74,6 +74,11 @@ func checkControllerConfig(t *testing.T, ctrl *bine.Conn) {
 		}
 	}
 	for _, tc := range []struct{ line, expect string }{
+		{"CLOSESTREAM", "512"},
+		{"CLOSESTREAM 123", "512"},
+		{"CLOSESTREAM bad 6", "552"},
+		{"CLOSESTREAM 123 6 ignored", "552"},
+		{"CLOSESTREAM 123 256", "552"},
 		{"GETCONF", "250 OK"},
 		{"GETCONF HiddenServiceOptions HiddenServiceDir HiddenServicePort", "250-HiddenServiceOptions|250-HiddenServiceDir|250 HiddenServicePort"},
 		{"GETCONF SocksPortLines ControlPortLines", "250-SocksPort=auto|250 ControlPort=auto"},

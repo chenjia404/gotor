@@ -377,8 +377,8 @@ func (d *EventDispatcher) Dispatch(event Event) {
 
 	for conn, subscriptions := range d.subscribers {
 		if subscriptions[eventType] {
-			// 配置提交和描述符上传按产生顺序送达。慢订阅者不能阻塞写入或静默丢失变更。
-			if (eventType == EventHSDesc || eventType == EventConfChanged) && conn.orderedEvents != nil {
+			// 生命周期和配置事件按产生顺序送达，慢订阅者不能阻塞写入或静默丢失变更。
+			if (eventType == EventHSDesc || eventType == EventConfChanged || eventType == EventStream || eventType == EventCirc) && conn.orderedEvents != nil {
 				select {
 				case conn.orderedEvents <- formatted:
 				default:

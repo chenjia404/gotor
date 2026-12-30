@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/opd-ai/go-tor/pkg/addrmap"
+	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/circuit"
 	"github.com/opd-ai/go-tor/pkg/directory"
 	"github.com/opd-ai/go-tor/pkg/logger"
@@ -872,7 +873,24 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		s.trySendReply(conn, replyGeneralFailure, nil)
 		return
 	}
-	defer s.streamMgr.RemoveStream(circ.ID, strm.ID)
+	ctx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	connected := false
+	defer func() {
+		_ = s.streamMgr.RemoveStream(circ.ID, strm.ID)
+		_, requested := strm.ControlCloseReason()
+		if connected || requested {
+			// 两个方向只发送一次 END，远端只看到通用原因。
+			_ = circ.EndStream(strm.ID, cell.EndReasonMisc)
+			s.publishClosed(strm, targetAddr)
+		} else {
+			s.publishStream(strm.ControlID, circ.ID, "FAILED", targetAddr)
+		}
+	}()
+	s.streamMgr.BindControl(strm, func() {
+		cancelStream()
+		_ = conn.Close()
+	})
 
 	// Set isolation key on stream and register with enforcer (ROADMAP Phase 2.2)
 	if isolationKey != nil {
@@ -894,12 +912,14 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 	// AUDIT-MED-2 FIX: Pass ctx to respect connection-scoped context
 	if err := circ.OpenStream(ctx, strm.ID, hostStr, port); err != nil {
 		s.logger.Error("Failed to open stream", "stream_id", strm.ID, "error", err)
-		s.publishStream(strm.ControlID, circ.ID, "FAILED", targetAddr)
 		s.trySendReply(conn, replyHostUnreachable, nil)
 		return
 	}
 
-	// Stream is now connected
+	connected = true
+	if ctx.Err() != nil {
+		return
+	}
 	strm.SetState(stream.StateConnected)
 	s.publishStream(strm.ControlID, circ.ID, "SUCCEEDED", targetAddr)
 
@@ -912,7 +932,6 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 
 	// Relay data bidirectionally between SOCKS client and Tor circuit
 	s.relayDataThroughCircuit(ctx, conn, circ, strm)
-	s.publishStream(strm.ControlID, circ.ID, "CLOSED", targetAddr)
 }
 
 // handshake performs SOCKS5 handshake and returns optional username for isolation
@@ -1197,6 +1216,9 @@ func (s *Server) sendReply(conn net.Conn, reply byte, bindAddr net.Addr) error {
 // This implements the core stream protocol: reading from the SOCKS connection and sending
 // RELAY_DATA cells to the circuit, and vice versa.
 func (s *Server) relayDataThroughCircuit(ctx context.Context, socksConn net.Conn, circ *circuit.Circuit, strm *stream.Stream) {
+	// 任一方向结束都要唤醒另一端，避免控制器关闭后仍阻塞在读取中。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var wg sync.WaitGroup
 	wg.Add(2)
 
@@ -1204,6 +1226,7 @@ func (s *Server) relayDataThroughCircuit(ctx context.Context, socksConn net.Conn
 	// Read data from the SOCKS connection and send it through the circuit
 	go func() {
 		defer wg.Done()
+		defer cancel()
 
 		maxDataSize := circ.RelayDataMax()
 		buf := make([]byte, maxDataSize)
@@ -1218,11 +1241,6 @@ func (s *Server) relayDataThroughCircuit(ctx context.Context, socksConn net.Conn
 			if err != nil {
 				if err != io.EOF {
 					s.logger.Debug("SOCKS read error", "stream_id", strm.ID, "error", err)
-				}
-				// Send RELAY_END to exit node
-				endReason := byte(6) // REASON_DONE
-				if err := circ.EndStream(strm.ID, endReason); err != nil {
-					s.logger.Debug("Failed to send RELAY_END", "stream_id", strm.ID, "error", err)
 				}
 				return
 			}
@@ -1247,6 +1265,7 @@ func (s *Server) relayDataThroughCircuit(ctx context.Context, socksConn net.Conn
 	// Read relay cells from the circuit and write data to the SOCKS connection
 	go func() {
 		defer wg.Done()
+		defer socksConn.Close()
 
 		for {
 			// Read data from circuit for this stream
@@ -1257,21 +1276,12 @@ func (s *Server) relayDataThroughCircuit(ctx context.Context, socksConn net.Conn
 				} else {
 					s.logger.Debug("Circuit receive error", "stream_id", strm.ID, "error", err)
 				}
-				// Close SOCKS connection
-				if err := socksConn.Close(); err != nil {
-					s.logger.Debug("Failed to close SOCKS connection", "stream_id", strm.ID, "error", err)
-				}
 				return
 			}
 
 			// Write to SOCKS client
 			if _, err := socksConn.Write(data); err != nil {
 				s.logger.Error("Failed to write to SOCKS client", "stream_id", strm.ID, "error", err)
-				// Send RELAY_END to exit node
-				endReason := byte(6) // REASON_DONE
-				if err := circ.EndStream(strm.ID, endReason); err != nil {
-					s.logger.Debug("Failed to send RELAY_END", "stream_id", strm.ID, "error", err)
-				}
 				return
 			}
 

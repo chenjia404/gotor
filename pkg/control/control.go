@@ -501,6 +501,8 @@ func (s *Server) handleCommand(conn *connection, line string) {
 		}
 	case "MAPADDRESS":
 		s.handleMapAddress(conn, args)
+	case "CLOSESTREAM":
+		s.handleCloseStream(conn, args)
 	case "ADD_ONION":
 		s.handleAddOnion(conn, args)
 	case "DEL_ONION":
