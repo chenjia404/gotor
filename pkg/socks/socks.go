@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/opd-ai/go-tor/pkg/addrmap"
-	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/circuit"
 	"github.com/opd-ai/go-tor/pkg/directory"
 	"github.com/opd-ai/go-tor/pkg/logger"
@@ -730,50 +729,14 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		host = h
 	}
 
-	// Check if this is an onion address
-	isOnion := onion.IsOnionAddress(host)
-	if isOnion {
-		// Parse and validate the onion address
-		addr, err := onion.ParseAddress(host)
-		if err != nil {
-			s.logger.Warn("Invalid onion address", "address", host, "error", err)
-			s.trySendReply(conn, replyHostUnreachable, nil)
+	if onion.IsOnionAddress(host) {
+		_, rawPort, err := net.SplitHostPort(targetAddr)
+		port, portErr := strconv.ParseUint(rawPort, 10, 16)
+		if err != nil || portErr != nil || port == 0 {
+			s.trySendReply(conn, replyAddressNotSupported, nil)
 			return
 		}
-
-		s.logger.Info("Onion service connection requested", "address", host)
-
-		// 整段会合限制在 85 秒内，留在 curl 的 90 秒里面；数据中继不套这个截止时间。
-		onionCtx, onionCancel := context.WithTimeout(ctx, 85*time.Second)
-		circuitID, err := s.onionClient.ConnectToOnionService(onionCtx, addr)
-		onionCancel()
-		if err != nil {
-			s.logger.Error("Failed to connect to onion service", "address", host, "error", err)
-			s.trySendReply(conn, replyHostUnreachable, nil)
-			return
-		}
-
-		s.logger.Info("Successfully connected to onion service",
-			"address", host,
-			"circuit_id", circuitID)
-		s.publishStream(0, circuitID, "SUCCEEDED", targetAddr)
-
-		// 解析端口（默认 80）
-		onionPort := uint16(80)
-		if _, pstr, err := net.SplitHostPort(targetAddr); err == nil {
-			if p, e := strconv.Atoi(pstr); e == nil && p > 0 && p < 65536 {
-				onionPort = uint16(p)
-			}
-		}
-
-		// Send success reply
-		s.trySendReply(conn, replySuccess, conn.LocalAddr())
-
-		// Relay data through the rendezvous circuit
-		s.logger.Info("Starting onion service data relay", "circuit_id", circuitID, "port", onionPort)
-		if err := s.relayOnionServiceData(ctx, conn, circuitID, host, onionPort); err != nil {
-			s.logger.Error("Onion service data relay failed", "circuit_id", circuitID, "error", err)
-		}
+		s.relayOnionServiceData(ctx, conn, host, uint16(port), s.dialOnion)
 		return
 	}
 
@@ -1323,89 +1286,54 @@ func (s *Server) relayDataThroughCircuit(ctx context.Context, socksConn net.Conn
 	s.logger.Info("Data relay finished", "stream_id", strm.ID)
 }
 
-// relayOnionServiceData 在会合电路上 RELAY_BEGIN 后双向转发应用数据。
-func (s *Server) relayOnionServiceData(ctx context.Context, socksConn net.Conn, circuitID uint32, onionHost string, port uint16) error {
-	circ, err := s.circuitMgr.GetCircuit(circuitID)
+// 会合完成只代表电路可用。等待远端对指定端口返回 CONNECTED 后才能确认 SOCKS 成功。
+func (s *Server) relayOnionServiceData(ctx context.Context, client net.Conn, host string, port uint16, dial func(context.Context, string, uint16) (net.Conn, error)) {
+	setup, cancel := context.WithTimeout(ctx, 85*time.Second)
+	stream, err := dial(setup, host, port)
+	cancel()
 	if err != nil {
-		return fmt.Errorf("failed to get rendezvous circuit %d: %w", circuitID, err)
+		s.trySendReply(client, replyHostUnreachable, nil)
+		return
+	}
+	if err := s.sendReply(client, replySuccess, client.LocalAddr()); err != nil {
+		_ = stream.Close()
+		return
 	}
 
-	streamID, err := circ.AllocateStreamID()
-	if err != nil {
-		return fmt.Errorf("allocate stream: %w", err)
-	}
-	defer circ.ReleaseStreamID(streamID)
-
-	beginTarget := onionHost
-	if beginTarget == "" {
-		beginTarget = "0.0.0.0"
-	}
-	if err := circ.OpenStream(ctx, streamID, beginTarget, port); err != nil {
-		return fmt.Errorf("RELAY_BEGIN to onion: %w", err)
-	}
-	s.logger.Info("Onion stream connected",
-		"circuit_id", circuitID, "stream_id", streamID, "port", port)
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-
+	// 任一方向结束都要唤醒另一端，避免等不到远端 END 时一直占用流编号。
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		maxDataSize := circ.RelayDataMax()
-		buf := make([]byte, maxDataSize)
+		defer close(done)
+		buf := make([]byte, 32*1024)
 		for {
-			if err := socksConn.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
-				s.logger.Debug("Failed to set read deadline", "error", err)
-			}
-			n, err := socksConn.Read(buf)
-			if err != nil {
-				endCell := &cell.RelayCell{Command: cell.RelayEnd, StreamID: streamID, Data: []byte{6}}
-				_ = circ.SendRelayCell(endCell)
+			if err := client.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
 				return
 			}
-			if n == 0 {
-				continue
-			}
-			dataCell := &cell.RelayCell{Command: cell.RelayData, StreamID: streamID, Data: buf[:n]}
-			if err := circ.SendRelayCell(dataCell); err != nil {
-				s.logger.Error("Failed to send RELAY_DATA (onion)", "error", err)
-				return
-			}
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
-		for {
-			relayCell, err := circ.ReceiveRelayCell(ctx)
-			if err != nil {
-				_ = socksConn.Close()
-				return
-			}
-			if relayCell.StreamID != streamID {
-				continue
-			}
-			switch relayCell.Command {
-			case cell.RelayData:
-				if _, err := socksConn.Write(relayCell.Data); err != nil {
+			n, readErr := client.Read(buf)
+			if n > 0 {
+				if written, err := stream.Write(buf[:n]); err != nil || written != n {
 					return
 				}
-			case cell.RelayEnd:
-				reason := byte(0)
-				if len(relayCell.Data) > 0 {
-					reason = relayCell.Data[0]
-				}
-				s.logger.Info("Onion stream RELAY_END",
-					"circuit_id", circuitID, "stream_id", streamID, "reason", reason)
-				_ = socksConn.Close()
+			}
+			if readErr != nil {
 				return
 			}
 		}
 	}()
-
-	wg.Wait()
-	s.logger.Info("Onion service data relay finished", "circuit_id", circuitID)
-	return nil
+	received := make(chan struct{})
+	go func() {
+		defer close(received)
+		_, _ = io.Copy(client, stream)
+	}()
+	select {
+	case <-ctx.Done():
+	case <-done:
+	case <-received:
+	}
+	_ = client.Close()
+	_ = stream.Close()
+	<-done
+	<-received
 }
 
 // Shutdown gracefully shuts down the server

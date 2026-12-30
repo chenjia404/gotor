@@ -2,6 +2,7 @@
 package onion
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -20,6 +21,72 @@ type limitedTestCircuit struct {
 }
 
 func (c *limitedTestCircuit) Close() { c.closed = true }
+
+type smallPayloadCircuit struct{ *mockCircuit }
+
+func (*smallPayloadCircuit) RelayDataMax() int { return 488 }
+
+func (c *smallPayloadCircuit) SendRelayCell(msg *cell.RelayCell) error {
+	// 保存每次发送时的字节，避免后续读取复用缓冲区。
+	copyMsg := *msg
+	copyMsg.Data = bytes.Clone(msg.Data)
+	return c.mockCircuit.SendRelayCell(&copyMsg)
+}
+
+func TestRendezvousStreamPayload(t *testing.T) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	_ = ln.SetDeadline(deadline)
+	svc, err := NewService(&ServiceConfig{Ports: map[int]string{443: ln.Addr().String()}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.cancel()
+	sm := svc.streamManager
+	defer sm.CloseAll()
+	c := &smallPayloadCircuit{newMockCircuit(1)}
+	if err := sm.HandleRelayBegin(c.id, 7, []byte("ignored.invalid:443\x00\xff\xff\xff\xff"), c); err != nil {
+		t.Fatal(err)
+	}
+	if msg := c.getSentCell(0); msg == nil || msg.Command != cell.RelayConnected || msg.Length != 0 || len(msg.Data) != 0 {
+		t.Fatal("会合流 CONNECTED 应为空载荷")
+	}
+	backend, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	_ = backend.SetDeadline(deadline)
+	want := bytes.Repeat([]byte("abcdefg"), 1000)
+	if _, err := backend.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	_ = backend.Close()
+	for sm.GetActiveStreamCount() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("未收到结束信元")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	msgs := c.snapshotSent()
+	if len(msgs) < 3 || msgs[len(msgs)-1].Command != cell.RelayEnd {
+		t.Fatal("未完成数据转发")
+	}
+	var got []byte
+	for _, msg := range msgs[1 : len(msgs)-1] {
+		if msg.StreamID != 7 || msg.Command != cell.RelayData || len(msg.Data) > 488 || len(msg.Data) == 0 {
+			t.Fatal("分片不符合会合电路格式")
+		}
+		got = append(got, msg.Data...)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("分片后数据发生变化")
+	}
+}
 
 func TestRendezvousStreamLimit(t *testing.T) {
 	for _, closeCircuit := range []bool{false, true} {
@@ -90,7 +157,7 @@ func TestRendezvousStreamLimitConcurrent(t *testing.T) {
 	if err := sm.HandleRelayBegin(c.id, 51, []byte(":81\x00"), c); err != nil {
 		t.Fatal(err)
 	}
-	if end := c.getSentCell(0); end == nil || end.Command != cell.RelayEnd {
+	if end := c.getSentCell(0); end == nil || end.Command != cell.RelayEnd || len(end.Data) != 1 || end.Data[0] != cell.EndReasonDone {
 		t.Fatal("后端拨号失败时未结束流")
 	}
 	start := make(chan struct{})
@@ -435,7 +502,7 @@ func TestServiceStreamManager_HandleRelayBegin(t *testing.T) {
 			t.Logf("HandleRelayBegin returned error (expected): %v", err)
 		}
 
-		// Should send RELAY_END with EndReasonExitPolicy
+		// 保留电路时，端口未映射和拨号失败对客户端的应答应当一致。
 		if len(circuit3.sentCells) != 1 {
 			t.Fatalf("Expected 1 sent cell (RELAY_END), got %d", len(circuit3.sentCells))
 		}
@@ -445,9 +512,8 @@ func TestServiceStreamManager_HandleRelayBegin(t *testing.T) {
 			t.Errorf("Expected RELAY_END, got command %d", endCell.Command)
 		}
 
-		if len(endCell.Data) > 0 && endCell.Data[0] != cell.EndReasonExitPolicy {
-			t.Errorf("Expected EndReasonExitPolicy (%d), got %d",
-				cell.EndReasonExitPolicy, endCell.Data[0])
+		if len(endCell.Data) != 1 || endCell.Data[0] != cell.EndReasonDone {
+			t.Error("未映射端口应返回 DONE")
 		}
 	})
 }

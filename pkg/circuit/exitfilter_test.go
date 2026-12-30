@@ -32,6 +32,9 @@ func TestCircuitAllowsExitNilFilter(t *testing.T) {
 }
 
 func TestEncodeBeginAddrPort(t *testing.T) {
+	if string(encodeBeginAddrPort("", 443)) != ":443\x00" {
+		t.Fatal("洋葱服务 BEGIN 应省略地址和标志")
+	}
 	got := string(encodeBeginAddrPort("example.com", 443))
 	if got != "example.com:443\x00" {
 		t.Fatalf("hostname BEGIN: %q", got)

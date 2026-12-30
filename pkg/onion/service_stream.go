@@ -75,16 +75,7 @@ func NewServiceStreamManager(service *Service, log *logger.Logger) *ServiceStrea
 	}
 }
 
-// HandleRelayBegin handles an incoming RELAY_BEGIN cell from a client
-//
-// RELAY_BEGIN cell format (tor-spec.txt §6.2):
-//
-//	ADDRPORT [nul-terminated string]
-//	FLAGS [4 bytes]
-//
-// ADDRPORT format: "host:port" or just "host" for implicit port 0
-//
-// Returns error if the stream cannot be established
+// HandleRelayBegin 根据会合电路上的 BEGIN 请求连接已配置的本地后端。
 func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint16, data []byte, circuit CircuitInterface) error {
 	if circuit == nil || circuitID != circuit.GetID() || streamID == 0 {
 		return fmt.Errorf("会合电路或流编号无效")
@@ -95,30 +86,14 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 		"stream_id", streamID,
 		"data_len", len(data))
 
-	// Parse ADDRPORT (nul-terminated string)
-	addrPortEnd := 0
-	for i, b := range data {
-		if b == 0 {
-			addrPortEnd = i
-			break
-		}
-	}
-
-	if addrPortEnd == 0 {
-		sm.logger.Warn("Invalid RELAY_BEGIN: no null terminator")
-		return sm.sendRelayEnd(circuit, circuitID, streamID, cell.EndReasonProtocol)
-	}
-
-	addrPort := string(data[:addrPortEnd])
-	sm.logger.Debug("RELAY_BEGIN address", "addr", addrPort)
-
-	// Parse "host:port" or just "host"
-	_, targetPort, err := parseAddrPort(addrPort)
+	// 只使用虚拟端口，不按客户端给出的地址或标志选择后端。
+	addrPort, _, err := ParseRelayBeginCell(data)
 	if err != nil {
-		sm.logger.Warn("Invalid RELAY_BEGIN address format",
-			"addr", addrPort,
-			"error", err)
-		return sm.sendRelayEnd(circuit, circuitID, streamID, cell.EndReasonProtocol)
+		return sm.rejectBegin(circuit, circuitID, streamID)
+	}
+	_, targetPort, err := parseAddrPort(addrPort)
+	if err != nil || targetPort == 0 {
+		return sm.rejectBegin(circuit, circuitID, streamID)
 	}
 
 	// Map virtual port to local service target
@@ -126,7 +101,7 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 	if targets := sm.service.config.PortTargets[targetPort]; len(targets) > 0 {
 		idx, err := rand.Int(rand.Reader, big.NewInt(int64(len(targets))))
 		if err != nil {
-			return sm.sendRelayEnd(circuit, circuitID, streamID, cell.EndReasonInternal)
+			return sm.rejectBegin(circuit, circuitID, streamID)
 		}
 		targetAddr, ok = targets[idx.Int64()], true
 	}
@@ -134,7 +109,7 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 		sm.logger.Warn("No service configured for port",
 			"port", targetPort,
 			"configured_ports", len(sm.service.config.Ports))
-		return sm.sendRelayEnd(circuit, circuitID, streamID, cell.EndReasonExitPolicy)
+		return sm.rejectBegin(circuit, circuitID, streamID)
 	}
 
 	sm.logger.Info("Mapping stream to local service",
@@ -176,7 +151,7 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 		sm.logger.Error("Failed to connect to backend",
 			"target", targetAddr,
 			"error", err)
-		return sm.sendRelayEnd(circuit, circuitID, streamID, cell.EndReasonConnRefused)
+		return sm.rejectBegin(circuit, circuitID, streamID)
 	}
 
 	// Create service stream
@@ -213,7 +188,7 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 	}
 
 	// Send RELAY_CONNECTED response
-	if err := sm.sendRelayConnected(circuit, circuitID, streamID); err != nil {
+	if err := sm.sendRelayConnected(circuit, streamID); err != nil {
 		sm.logger.Error("Failed to send RELAY_CONNECTED", "error", err)
 		_ = stream.Close()
 		return err
@@ -365,29 +340,18 @@ func (sm *ServiceStreamManager) connectToBackend(ctx context.Context, targetAddr
 	return conn, nil
 }
 
-// sendRelayConnected sends RELAY_CONNECTED cell to client
-//
-// RELAY_CONNECTED format (tor-spec.txt §6.2):
-//
-//	IPv4 address [4 bytes] (0.0.0.0 for hostname)
-//	TTL [4 bytes] (0 for no TTL)
-func (sm *ServiceStreamManager) sendRelayConnected(circuit CircuitInterface, circuitID uint32, streamID uint16) error {
-	// Build RELAY_CONNECTED payload: IPv4 (4) + TTL (4) = 8 bytes
-	payload := make([]byte, 8)
-	// Use 0.0.0.0 for hostname-based connections
-	// TTL is 0 (not applicable)
+// 在保留会合电路的情况下，拒绝 BEGIN 时统一返回 DONE，不透露本地后端状态。
+func (sm *ServiceStreamManager) rejectBegin(circuit CircuitInterface, circuitID uint32, streamID uint16) error {
+	return sm.sendRelayEnd(circuit, circuitID, streamID, cell.EndReasonDone)
+}
 
-	relayCell, err := cell.NewRelayCell(streamID, cell.RelayConnected, payload)
+// 洋葱服务的 CONNECTED 载荷为空，不返回出口地址和 TTL。
+func (sm *ServiceStreamManager) sendRelayConnected(circuit CircuitInterface, streamID uint16) error {
+	relayCell, err := cell.NewRelayCell(streamID, cell.RelayConnected, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create RELAY_CONNECTED: %w", err)
+		return err
 	}
-
-	if err := circuit.SendRelayCell(relayCell); err != nil {
-		return fmt.Errorf("failed to send RELAY_CONNECTED: %w", err)
-	}
-
-	sm.logger.Debug("Sent RELAY_CONNECTED", "stream_id", streamID)
-	return nil
+	return circuit.SendRelayCell(relayCell)
 }
 
 // sendRelayEnd sends RELAY_END cell to client
@@ -417,7 +381,14 @@ func (sm *ServiceStreamManager) sendRelayEnd(circuit CircuitInterface, circuitID
 func (s *ServiceStream) forwardToCircuit() {
 	defer s.Close()
 
-	buffer := make([]byte, 498) // tor-spec.txt: max RELAY_DATA payload
+	// 按电路实际协商的格式分片，v1 信元可用空间小于 v0。
+	size := cell.PayloadLen - cell.RelayCellHeaderLen
+	if c, ok := s.circuit.(interface{ RelayDataMax() int }); ok {
+		if n := c.RelayDataMax(); n > 0 && n < size {
+			size = n
+		}
+	}
+	buffer := make([]byte, size)
 	for {
 		select {
 		case <-s.ctx.Done():

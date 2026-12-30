@@ -60,6 +60,10 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 通过 `SETEVENTS HS_DESC` 订阅描述符上传事件。托管时按已验签共识获取 HSDir 微描述符，多个服务复用本地缓存。缺少目录身份时不会向任意其他节点发布。每个目标的 `UPLOAD` 表示进入上传队列，`UPLOADED` 表示对应目录通过 BEGIN_DIR 返回 HTTP 200，`FAILED` 表示该目标上传失败。目录接收成功仍需另行验证其他客户端能否访问该服务。
 
+### 洋葱服务连接
+
+SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流规范](https://spec.torproject.org/rend-spec/managing-streams.html)，会合电路上的 `BEGIN` 只携带以冒号开头的虚拟端口。服务端接通后端后回复空载荷的 `CONNECTED`，此时 SOCKS 才向应用报告连接成功。服务端拒绝请求并保留电路时统一回复 `END DONE`，不向对端区分端口未映射和本地连接失败。流数超限按前述配置处理。
+
 ### 控制器接入
 
 认证后可通过 `GETINFO info/names` 查询多行键名和说明，通过 `features/names`、`events/names`、`signal/names` 查询可识别的协议特性、事件和信号。兼容 `USEFEATURE VERBOSE_NAMES EXTENDED_EVENTS` 和旧式 `SETEVENTS EXTENDED`，未知特性返回 552。信号列表仅表示能识别该名称，例如 `RELOAD` 目前不会重读 torrc。

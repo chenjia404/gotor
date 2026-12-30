@@ -35,7 +35,6 @@ func (s *Server) dialOnion(ctx context.Context, host string, port uint16) (net.C
 	if err != nil {
 		return nil, fmt.Errorf("invalid onion address: %w", err)
 	}
-	s.logger.Info("HTTP/SOCKS onion dial", "address", host, "port", port)
 	circuitID, err := s.onionClient.ConnectToOnionService(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -44,7 +43,8 @@ func (s *Server) dialOnion(ctx context.Context, host string, port uint16) (net.C
 	if err != nil {
 		return nil, fmt.Errorf("rendezvous circuit %d: %w", circuitID, err)
 	}
-	sc, err := circuit.OpenStreamConn(ctx, circ, host, port, nil)
+	// 会合电路已选定服务，BEGIN 只发送冒号和端口，不携带洋葱地址。
+	sc, err := circuit.OpenStreamConn(ctx, circ, "", port, nil)
 	if err != nil {
 		return nil, fmt.Errorf("RELAY_BEGIN to onion: %w", err)
 	}
