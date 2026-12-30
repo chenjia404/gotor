@@ -91,6 +91,9 @@ type ServiceConfig struct {
 	// Service identity (if nil, generates new identity)
 	PrivateKey ed25519.PrivateKey
 
+	// EphemeralIdentity 由控制器管理，启停网络时保留该身份，永不写入服务目录。
+	EphemeralIdentity *EphemeralIdentity
+
 	// Service ports (map virtual port -> local target)
 	// e.g., 80 -> "localhost:8080"
 	Ports map[int]string
@@ -185,7 +188,17 @@ func NewService(config *ServiceConfig, log *logger.Logger) (*Service, error) {
 	var persistence *ServicePersistence
 	var loadedState *ServiceState
 
-	if len(config.PrivateKey) > 0 {
+	if k := config.EphemeralIdentity; k != nil {
+		if config.DataDirectory != "" || len(config.PrivateKey) > 0 || k.id == "" {
+			return nil, fmt.Errorf("临时身份无效或与其他身份来源冲突")
+		}
+		expandedIdentity, publicKey = &k.expanded, k.public
+		pair, err := crypto.GenerateNtorKeyPair()
+		if err != nil {
+			return nil, err
+		}
+		ntorKey = pair.Private[:]
+	} else if len(config.PrivateKey) > 0 {
 		// Use provided key
 		if len(config.PrivateKey) != ed25519.PrivateKeySize {
 			return nil, fmt.Errorf("invalid private key size: %d, expected %d",
@@ -368,20 +381,24 @@ func (s *Service) Start(ctx context.Context, introPool []*HSDirectory) error {
 
 	// Step 1: Select and establish introduction points
 	if err := s.establishIntroductionPoints(ctx, introPool); err != nil {
-		s.running = false
+		_ = s.stop(false)
 		return fmt.Errorf("failed to establish introduction points: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = s.stop(false)
+		return err
 	}
 
 	// Step 2: Create descriptor
 	if err := s.createDescriptor(); err != nil {
-		s.running = false
+		_ = s.stop(false)
 		return fmt.Errorf("failed to create descriptor: %w", err)
 	}
 
 	// Step 3: Publish descriptor to HSDirs（与引言点池分开）
 	hsdirs := s.responsibleHSDirPool(introPool)
 	if err := s.publishDescriptor(ctx, hsdirs); err != nil {
-		s.running = false
+		_ = s.stop(false)
 		return fmt.Errorf("failed to publish descriptor: %w", err)
 	}
 
@@ -397,6 +414,11 @@ func (s *Service) Start(ctx context.Context, introPool []*HSDirectory) error {
 
 // Stop stops the onion service
 func (s *Service) Stop() error {
+	return s.stop(true)
+}
+
+// 启动失败时也释放已建立的介绍点，但不能用不完整的状态覆盖旧服务文件。
+func (s *Service) stop(save bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -434,8 +456,10 @@ func (s *Service) Stop() error {
 	s.logger.Info("Onion service stopped", "address", s.address.String())
 
 	// Save state before stopping (if persistence is enabled)
-	if err := s.saveState(); err != nil {
-		s.logger.Warn("Failed to save service state on stop", "error", err)
+	if save {
+		if err := s.saveState(); err != nil {
+			s.logger.Warn("Failed to save service state on stop", "error", err)
+		}
 	}
 
 	return nil
@@ -578,10 +602,12 @@ func (s *Service) establishIntroductionPoint(ctx context.Context, relay *HSDirec
 		circNonce = append([]byte(nil), hops[len(hops)-1].RendCircNonce...)
 	}
 	if len(circNonce) != 20 {
+		circ.Close()
 		return nil, fmt.Errorf("intro circuit missing rend_circ_nonce (got %d bytes)", len(circNonce))
 	}
 
 	if err := s.sendEstablishIntro(ctx, circ, keys, circNonce); err != nil {
+		circ.Close()
 		s.introManager.RecordFailure(circ.ID)
 		if s.config.Metrics != nil {
 			s.config.Metrics.RecordOnionServiceIntroEstablish(false)

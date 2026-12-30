@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,11 @@ func checkServiceIdentity(t *testing.T, dir string) {
 	if _, err := os.Stat(filepath.Join(dir, ntorKeyFile)); !os.IsNotExist(err) {
 		t.Fatal("官方目录中不应创建 gotor 专用密钥")
 	}
+	checkIdentityDescriptor(t, s, pub[32:])
+}
+
+func checkIdentityDescriptor(t *testing.T, s *Service, public []byte) {
+	t.Helper()
 	// 使用实际托管流程签发描述符，再从公开地址验签和解密。
 	period := GetTimePeriod(time.Now())
 	desc := &Descriptor{Version: 3, Address: s.address, Lifetime: time.Hour, RevisionCounter: 1,
@@ -61,12 +67,44 @@ func checkServiceIdentity(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed.BlindedPubkey = ComputeBlindedPubkey(ed25519.PublicKey(pub[32:]), period)
+	parsed.BlindedPubkey = ComputeBlindedPubkey(ed25519.PublicKey(public), period)
 	if err := VerifyDescriptorSignature(parsed, s.address); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := DecryptDescriptor(parsed, s.address, period); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEphemeralIdentity(t *testing.T) {
+	key, err := GenerateEphemeralIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := ImportEphemeralIdentity(key.PrivateKeyBlob())
+	if err != nil || reloaded.ServiceID() != key.ServiceID() || len(key.ServiceID()) != 56 {
+		t.Fatal("临时身份导入后地址变化")
+	}
+	s, err := NewService(&ServiceConfig{EphemeralIdentity: reloaded, Ports: map[int]string{80: "127.0.0.1:1"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	if s.GetAddress() != key.ServiceID()+".onion" || s.persistence != nil {
+		t.Fatal("临时服务身份或持久化配置有误")
+	}
+	checkIdentityDescriptor(t, s, key.public)
+	for _, blob := range []string{"", strings.Repeat("!", 88), base64.StdEncoding.EncodeToString(make([]byte, 64))} {
+		if _, err := ImportEphemeralIdentity(blob); err == nil {
+			t.Fatal("未拒绝无效身份")
+		}
+	}
+	dir := t.TempDir()
+	if _, err := NewService(&ServiceConfig{EphemeralIdentity: key, DataDirectory: dir}, nil); err == nil {
+		t.Fatal("临时身份不应允许指定服务目录")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("临时身份写入了磁盘")
 	}
 }
 

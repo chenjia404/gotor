@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha512"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -32,6 +33,56 @@ type serviceKeys struct {
 	ntor     []byte
 }
 
+// EphemeralIdentity 是控制器持有的 v3 身份，不能与磁盘目录或 Go 种子混用。
+type EphemeralIdentity struct {
+	expanded [64]byte
+	public   ed25519.PublicKey
+	id       string
+}
+
+// GenerateEphemeralIdentity 使用与官方格式身份目录相同的扩展方式生成临时身份。
+func GenerateEphemeralIdentity() (*EphemeralIdentity, error) {
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	return ephemeralIdentity(expandTorIdentity(key))
+}
+
+// ImportEphemeralIdentity 接收控制协议 ED25519-V3 冒号之后的内容。
+func ImportEphemeralIdentity(blob string) (*EphemeralIdentity, error) {
+	if len(blob) != base64.StdEncoding.EncodedLen(64) {
+		return nil, fmt.Errorf("临时身份长度无效")
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(blob)
+	defer clear(raw)
+	if err != nil || len(raw) != 64 {
+		return nil, fmt.Errorf("临时身份编码无效")
+	}
+	return ephemeralIdentity((*[64]byte)(raw))
+}
+
+func ephemeralIdentity(key *[64]byte) (*EphemeralIdentity, error) {
+	pub, err := expandedPublicKey(key)
+	if err != nil {
+		return nil, err
+	}
+	addr, err := addressFromPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	return &EphemeralIdentity{expanded: *key, public: pub, id: strings.TrimSuffix(addr.String(), ".onion")}, nil
+}
+
+// ServiceID 返回不含 .onion 后缀的控制协议地址。
+func (k *EphemeralIdentity) ServiceID() string { return k.id }
+
+// PrivateKeyBlob 仅用于控制器要求返回新生成的密钥时。
+func (k *EphemeralIdentity) PrivateKeyBlob() string {
+	return base64.StdEncoding.EncodeToString(k.expanded[:])
+}
+
 func expandTorIdentity(key ed25519.PrivateKey) *[64]byte {
 	h := sha512.Sum512(key.Seed())
 	h[0] &= 248
@@ -45,15 +96,23 @@ func parseTorIdentity(data []byte) (*[64]byte, ed25519.PublicKey, error) {
 		return nil, nil, fmt.Errorf("洋葱服务身份密钥头或长度无效")
 	}
 	key := (*[64]byte)(data[len(secretTag):])
-	if key[0]&7 != 0 || key[31]&0xc0 != 0x40 {
-		return nil, nil, fmt.Errorf("洋葱服务扩展密钥格式错误")
-	}
-	scalar, err := new(edwards25519.Scalar).SetBytesWithClamping(key[:32])
+	pub, err := expandedPublicKey(key)
 	if err != nil {
 		return nil, nil, err
 	}
+	return key, pub, nil
+}
+
+func expandedPublicKey(key *[64]byte) (ed25519.PublicKey, error) {
+	if key[0]&7 != 0 || key[31]&0xc0 != 0x40 {
+		return nil, fmt.Errorf("洋葱服务扩展密钥格式错误")
+	}
+	scalar, err := new(edwards25519.Scalar).SetBytesWithClamping(key[:32])
+	if err != nil {
+		return nil, err
+	}
 	pub := new(edwards25519.Point).ScalarBaseMult(scalar).Bytes()
-	return key, ed25519.PublicKey(pub), nil
+	return ed25519.PublicKey(pub), nil
 }
 
 func (sp *ServicePersistence) readOptional(name string) ([]byte, error) {
