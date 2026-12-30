@@ -132,8 +132,21 @@ func (sp *ServicePersistence) readOptional(name string) ([]byte, error) {
 
 // PrepareTorIdentity 离线校验已有身份，或在新目录初始化官方格式的身份。
 func (sp *ServicePersistence) PrepareTorIdentity() error {
-	_, err := sp.serviceKeys(true)
+	_, err := sp.PrepareTorServiceID()
 	return err
+}
+
+// PrepareTorServiceID 同时返回已校验的身份，供控制口防止与静态服务重名。
+func (sp *ServicePersistence) PrepareTorServiceID() (string, error) {
+	keys, err := sp.serviceKeys(true)
+	if err != nil {
+		return "", err
+	}
+	addr, err := addressFromPublicKey(keys.public)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(addr.String(), ".onion"), nil
 }
 
 func (sp *ServicePersistence) serviceKeys(torFormat bool) (*serviceKeys, error) {

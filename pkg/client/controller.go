@@ -146,6 +146,8 @@ func (n *networkInstance) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		if c.hasOpenCircuit() {
 			c.eventServer().BootstrapDone()
+			c.eventServer().SetOnionHost(ctx, c.hostEphemeralOnion)
+			defer c.eventServer().SetOnionHost(nil, nil)
 			<-ctx.Done()
 			return
 		}

@@ -5,10 +5,13 @@ package onion
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,6 +108,13 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 
 	// Map virtual port to local service target
 	targetAddr, ok := sm.service.config.Ports[targetPort]
+	if targets := sm.service.config.PortTargets[targetPort]; len(targets) > 0 {
+		idx, err := rand.Int(rand.Reader, big.NewInt(int64(len(targets))))
+		if err != nil {
+			return sm.sendRelayEnd(circuit, circuitID, streamID, cell.EndReasonInternal)
+		}
+		targetAddr, ok = targets[idx.Int64()], true
+	}
 	if !ok {
 		sm.logger.Warn("No service configured for port",
 			"port", targetPort,
@@ -235,7 +245,11 @@ func (sm *ServiceStreamManager) connectToBackend(targetAddr string) (net.Conn, e
 		Timeout: 10 * time.Second,
 	}
 
-	conn, err := dialer.Dial("tcp", targetAddr)
+	network := "tcp"
+	if path, ok := strings.CutPrefix(targetAddr, "unix:"); ok {
+		network, targetAddr = "unix", path
+	}
+	conn, err := dialer.DialContext(sm.service.ctx, network, targetAddr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial backend: %w", err)
 	}

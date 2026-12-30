@@ -46,6 +46,16 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 要开控制口请显式写 `ControlPort 9051`（或 `ControlSocket`）。只要控制口会监听，gotor 会**默认启用 CookieAuthentication** 并写入 `DataDirectory/control_auth_cookie`（0600）；可与 `HashedControlPassword` 并存。CLI 路径**不接受**无认证的空 `AUTHENTICATE`。
 
+### 控制器临时洋葱服务
+
+客户端命令行启用控制口后，认证连接可用 `ADD_ONION NEW:BEST Flags=DiscardPK Port=80,127.0.0.1:8080` 创建内存中的 v3 服务。支持 `NEW:ED25519-V3` 和导入 `ED25519-V3` 扩展密钥。新生成的密钥默认随应答返回一次，指定 `DiscardPK` 可省略。不要记录含私钥的命令或应答。
+
+通过 `GETINFO onions/current` 查询当前连接的服务。关闭连接会清理它们。`Flags=Detach` 创建的服务可由任意已认证控制器通过 `GETINFO onions/detached` 查询。用 `DEL_ONION` 加不含 `.onion` 后缀的服务标识删除。临时服务不会写入服务目录，进程退出后如需使用原地址，请妥善保存返回的密钥。
+
+允许多次指定 `Port`，同一虚拟端口可分配多个后端。支持端口号、IP 与端口、`localhost` 和无空格的绝对 `unix:` 路径。不支持非匿名模式、客户端授权和非零 `MaxStreams`，收到这些选项会报错。
+
+禁用网络时只注册身份。重新启用后，通用电路就绪才开始建立介绍点和发布描述符。注册成功只表示控制器已持有该服务。使用 `GOTOR_TEST_TOR` 指定官方可执行文件，运行 `go test -count=1 ./cmd/gotor -run 'TestGotorControllerLifecycle/EphemeralOnion'` 可离线验证密钥双向导入和连接归属。
+
 ### 控制器接入
 
 目录查询按 [Tor 控制协议](https://spec.torproject.org/control-spec/commands.html) 提供以下 `GETINFO` 键，查询本身不触发下载。

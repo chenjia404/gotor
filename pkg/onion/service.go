@@ -98,6 +98,9 @@ type ServiceConfig struct {
 	// e.g., 80 -> "localhost:8080"
 	Ports map[int]string
 
+	// PortTargets 允许控制器为同一个虚拟端口提供多个后端。
+	PortTargets map[int][]string
+
 	// Number of introduction points (default: 3, min: 1, max: 10)
 	NumIntroPoints int
 

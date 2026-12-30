@@ -43,6 +43,7 @@ type Server struct {
 	requireAuth  bool // CLI：无认证方式时拒绝空 AUTHENTICATE
 	torProtocol  bool // 旧库入口保留主动问候及末行直接返回值的行为。
 	addresses    *addrmap.Table
+	onions       onionRegistry
 
 	// Connection management
 	conns   map[net.Conn]*connection
@@ -315,6 +316,7 @@ func (s *Server) Stop() error {
 
 	// Wait for goroutines
 	s.wg.Wait()
+	s.onions.close()
 	s.removePortFile()
 
 	s.logger.Info("Control protocol server stopped")
@@ -368,6 +370,7 @@ func (s *Server) handleConnection(netConn net.Conn) {
 	defer func() {
 		// Unsubscribe from events
 		s.dispatcher.Unsubscribe(conn)
+		s.onions.disconnect(conn)
 
 		s.connsMu.Lock()
 		delete(s.conns, netConn)
@@ -453,7 +456,7 @@ func (s *Server) handleCommand(conn *connection, line string) {
 	case "QUIT":
 		conn.writeReply(250, "closing connection")
 		// Handle Close error (AUDIT-013)
-		if err := conn.conn.Close(); err != nil {
+		if err := conn.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			s.logger.Error("Failed to close connection on QUIT", "error", err)
 		}
 	case "PROTOCOLINFO":
@@ -471,6 +474,10 @@ func (s *Server) handleCommand(conn *connection, line string) {
 		}
 	case "MAPADDRESS":
 		s.handleMapAddress(conn, args)
+	case "ADD_ONION":
+		s.handleAddOnion(conn, args)
+	case "DEL_ONION":
+		s.handleDelOnion(conn, args)
 	default:
 		conn.writeReply(510, fmt.Sprintf("Unrecognized command %q", cmd))
 	}
@@ -714,6 +721,14 @@ func (s *Server) handleGetInfo(conn *connection, args []string) {
 	values := make(map[string]string, len(args))
 	for _, key := range args {
 		if _, ok := values[key]; ok {
+			continue
+		}
+		if key == "onions/current" || key == "onions/detached" {
+			owner := conn
+			if key == "onions/detached" {
+				owner = nil
+			}
+			values[key] = s.onions.list(owner)
 			continue
 		}
 		value, code, msg := s.lookupGetInfo(key, stats)

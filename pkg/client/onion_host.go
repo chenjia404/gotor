@@ -39,14 +39,20 @@ func (c *Client) configuredOnionServices() []*onion.ServiceConfig {
 
 // DisableNetwork 仍需准备身份，但不能选择介绍点或发布描述符。
 func (c *Client) prepareOfflineOnionIdentities() error {
+	var ids []string
 	for _, sc := range c.configuredOnionServices() {
 		p, err := onion.NewServicePersistence(sc.DataDirectory, c.logger)
 		if err == nil {
-			err = p.PrepareTorIdentity()
+			var id string
+			id, err = p.PrepareTorServiceID()
+			ids = append(ids, id)
 		}
 		if err != nil {
 			return fmt.Errorf("离线初始化洋葱服务目录 %s 失败: %w", sc.DataDirectory, err)
 		}
+	}
+	if c.controller != nil {
+		c.controlServer.EnableOnionControl(ids)
 	}
 	return nil
 }
@@ -56,14 +62,42 @@ func (c *Client) startConfiguredOnionServices(ctx context.Context) error {
 	if c == nil || c.config == nil || len(c.config.OnionServices) == 0 {
 		return nil
 	}
-	if c.pathSelector == nil || c.circuitMgr == nil {
-		return fmt.Errorf("circuit manager/path selector required to host onion services")
+	for _, sc := range c.configuredOnionServices() {
+		svc, err := c.startOnionService(ctx, sc)
+		if err != nil {
+			return fmt.Errorf("启动洋葱服务 %s 失败: %w", sc.DataDirectory, err)
+		}
+		c.hostedMu.Lock()
+		c.hostedServices = append(c.hostedServices, svc)
+		c.hostedMu.Unlock()
+	}
+	return nil
+}
+
+// 由控制口为每个临时服务提供独立的取消信号，删除服务不会关闭整个客户端。
+func (c *Client) hostEphemeralOnion(ctx context.Context, identity *onion.EphemeralIdentity, ports map[int][]string) error {
+	sc := &onion.ServiceConfig{EphemeralIdentity: identity, PortTargets: ports}
+	svc, err := c.startOnionService(ctx, sc)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.logger.Warn("临时洋葱服务启动失败，稍后重试")
+		}
+		return err
+	}
+	<-ctx.Done()
+	return svc.Stop()
+}
+
+// 静态和临时身份共用相同的选路、介绍点和 BEGIN_DIR 上传配置。
+func (c *Client) startOnionService(ctx context.Context, sc *onion.ServiceConfig) (*onion.Service, error) {
+	if c.pathSelector == nil || c.circuitMgr == nil || c.directory == nil {
+		return nil, fmt.Errorf("托管服务需要目录、选路器和电路管理器")
 	}
 
 	networkRelays := c.pathSelector.GetRelays()
 	introCandidates := onion.IntroPointCandidatesFromRelays(networkRelays)
 	if len(introCandidates) == 0 {
-		return fmt.Errorf("no Fast+Stable introduction point candidates in consensus")
+		return nil, fmt.Errorf("共识中缺少可用的介绍点")
 	}
 
 	builder := circuit.NewBuilder(c.circuitMgr, c.logger)
@@ -73,45 +107,21 @@ func (c *Client) startConfiguredOnionServices(ctx context.Context) error {
 	begindir.SetRelays(networkRelays)
 	begindir.SetMicrodescLoader(c.directory)
 	begindir.SetVanguards(c.vanguards, c.guardManager)
-	var srvCur, srvPrev []byte
-	if c.directory != nil {
-		srvCur, srvPrev = c.directory.SharedRandomValues()
+	sc.CircuitBuilder = builder
+	sc.PathSelector = c.pathSelector
+	sc.Vanguards = c.vanguards
+	sc.GuardManager = c.guardManager
+	sc.MicrodescLoader = c.directory
+	sc.Begindir = begindir
+	sc.NetworkRelays = networkRelays
+	sc.SharedRandCurrent, sc.SharedRandPrevious = c.directory.SharedRandomValues()
+	sc.HSDirRing = onion.HSDirRingParamsFromConsensus(c.directory.LastConsensusParams())
+	svc, err := onion.NewService(sc, c.logger)
+	if err != nil {
+		return nil, err
 	}
-	ring := onion.HSDirRingParamsFromConsensus(nil)
-	if c.directory != nil {
-		ring = onion.HSDirRingParamsFromConsensus(c.directory.LastConsensusParams())
+	if err := svc.Start(ctx, introCandidates); err != nil {
+		return nil, err
 	}
-
-	for _, sc := range c.configuredOnionServices() {
-		dir := sc.DataDirectory
-		sc.CircuitBuilder = builder
-		sc.PathSelector = c.pathSelector
-		sc.Vanguards = c.vanguards
-		sc.GuardManager = c.guardManager
-		sc.MicrodescLoader = c.directory
-		sc.Begindir = begindir
-		sc.NetworkRelays = networkRelays
-		sc.SharedRandCurrent = srvCur
-		sc.SharedRandPrevious = srvPrev
-		sc.HSDirRing = ring
-		svc, err := onion.NewService(sc, c.logger)
-		if err != nil {
-			return fmt.Errorf("onion service %s: %w", dir, err)
-		}
-		if err := svc.Start(ctx, introCandidates); err != nil {
-			c.hostedMu.Lock()
-			started := append([]*onion.Service(nil), c.hostedServices...)
-			c.hostedMu.Unlock()
-			for _, prev := range started {
-				_ = prev.Stop()
-			}
-			return fmt.Errorf("start onion service %s: %w", dir, err)
-		}
-		c.hostedMu.Lock()
-		c.hostedServices = append(c.hostedServices, svc)
-		c.hostedMu.Unlock()
-		c.logger.Info("onion service started from torrc",
-			"dir", dir, "address", svc.GetAddress(), "ports", len(sc.Ports))
-	}
-	return nil
+	return svc, nil
 }
