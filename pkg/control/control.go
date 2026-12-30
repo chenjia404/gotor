@@ -925,6 +925,11 @@ func (s *Server) getInfoValue(key string, stats StatsProvider) (string, bool) {
 		return stats.GetConfigFile(), true
 	case "config-text":
 		return stats.GetConfigText(), true
+	case "config/names", "config/defaults":
+		if catalog, ok := s.clientGetter.GetConfig().(configCatalog); ok {
+			return catalog.ConfigCatalog(key == "config/defaults"), true
+		}
+		return "", false
 
 	// Port information
 	case "net/listeners/socks":

@@ -12,6 +12,11 @@ import (
 // 这两项已是控制协议的默认行为，旧控制器仍可能显式请求启用。
 var controlFeatures = []string{"VERBOSE_NAMES", "EXTENDED_EVENTS"}
 
+// configCatalog 由提供配置目录的受控客户端实现。
+type configCatalog interface {
+	ConfigCatalog(defaults bool) string
+}
+
 func (s *Server) handleUseFeature(conn *connection, args []string) {
 	if !conn.isAuthenticated() {
 		conn.writeReply(514, "Authentication required")
@@ -89,6 +94,9 @@ signal/names 可识别的信号`
 
 func (s *Server) getInfoNames() string {
 	if s.torProtocol {
+		if _, ok := s.clientGetter.GetConfig().(configCatalog); ok {
+			return infoNames + "\nconfig/names 可查询的配置及其类型\nconfig/defaults 内置配置默认值"
+		}
 		return infoNames
 	}
 	// 保留旧库入口的单行格式及不带星号的前缀。

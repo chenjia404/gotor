@@ -36,7 +36,9 @@ func TestGotorControllerLifecycle(t *testing.T) {
 	t.Run("EphemeralOnion", func(t *testing.T) {
 		testControllerOnions(t, exe)
 	})
+	t.Run("StaticOptions", func(t *testing.T) { testStaticServiceOptions(t, exe) })
 	if official := os.Getenv("GOTOR_TEST_TOR"); official != "" {
+		t.Run("OfficialStaticOptions", func(t *testing.T) { testStaticServiceOptions(t, official) })
 		t.Run("OfficialAutoPort", func(t *testing.T) {
 			testControllerDiscovery(t, official)
 		})

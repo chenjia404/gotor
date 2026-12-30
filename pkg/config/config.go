@@ -27,6 +27,7 @@ type Config struct {
 	ControlPort            int    // Control protocol port (default: 9051)
 	ControlListenAddr      string // Control 绑定地址（默认 127.0.0.1；兼容 ControlPort addr:port）
 	SocksPortAuto          bool   // 监听时由系统分配，区别于端口 0 禁用
+	SocksAddressExplicit   bool   // 控制协议回读时保留显式配置的回环地址
 	ControlPortAuto        bool
 	ControlPortWriteToFile string // 控制器从此文件读取真实监听地址
 	ControlPassword        string // 明文控制口令（非 C Tor 标准；优先于空哈希时使用）
@@ -137,7 +138,8 @@ type Config struct {
 	FamilyIDs                       []string // FamilyID（Desc=4）
 
 	// Onion service settings
-	OnionServices []OnionServiceConfig
+	OnionServices      []OnionServiceConfig
+	hiddenServiceLines []HiddenServiceLine
 
 	// Pluggable Transport settings (Phase 11.1.3)
 	ClientTransports []ClientTransportConfig // Client-side pluggable transports
@@ -737,6 +739,7 @@ func (c *Config) Clone() *Config {
 	clone.AutomapHostsSuffixes = append([]string{}, c.AutomapHostsSuffixes...)
 	clone.FallbackDirs = append([]string{}, c.FallbackDirs...)
 	clone.OnionServices = make([]OnionServiceConfig, len(c.OnionServices))
+	clone.hiddenServiceLines = append([]HiddenServiceLine(nil), c.hiddenServiceLines...)
 	copy(clone.OnionServices, c.OnionServices)
 	return &clone
 }

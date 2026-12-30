@@ -17,6 +17,9 @@ var controlOptionNames = func() map[string]string {
 	for _, name := range config.KnownTorrcOptions() {
 		names[strings.ToLower(name)] = name
 	}
+	for name := range optionTypes {
+		names[strings.ToLower(name)] = name
+	}
 	return names
 }()
 
@@ -54,7 +57,7 @@ func controlValue(cfg *config.Config, name string) (string, bool) {
 		if cfg.SocksUnixPath != "" {
 			return "unix:" + cfg.SocksUnixPath, true
 		}
-		if cfg.SocksListenAddr != "" && cfg.SocksListenAddr != "127.0.0.1" {
+		if cfg.SocksListenAddr != "" && (cfg.SocksAddressExplicit || cfg.SocksListenAddr != "127.0.0.1") {
 			return net.JoinHostPort(cfg.SocksListenAddr, cfg.SocksPortValue()), true
 		}
 	case "MaxCircuitDirtiness":
@@ -69,6 +72,16 @@ func controlValue(cfg *config.Config, name string) (string, bool) {
 		return seconds(cfg.DormantTimeout), true
 	case "CacheDirectory":
 		return cfg.EffectiveCacheDirectory(), true
+	case "RunAsDaemon":
+		return boolControlValue(cfg.RunAsDaemon), true
+	case "UseDefaultFallbackDirs":
+		return boolControlValue(cfg.UseDefaultFallbackDirs), true
+	case "ClientOnionAuthDir":
+		return cfg.ClientOnionAuthDir, true
+	case "PidFile":
+		return cfg.PidFile, true
+	case "ControlSocket":
+		return cfg.ControlSocket, true
 	case "CookieAuthFile":
 		return cfg.CookieAuthFile, true
 	case "CookieAuthentication":
@@ -100,11 +113,18 @@ func (s *networkController) QueryConfig(keys []string) ([]control.ConfigEntry, *
 	items := make([]control.ConfigEntry, 0, len(keys))
 	for _, key := range keys {
 		name := canonicalOption(key)
+		if lines, ok := configLines(&cfg, name); ok {
+			if len(lines) == 0 {
+				lines = []control.ConfigEntry{{Name: name}}
+			}
+			items = append(items, lines...)
+			continue
+		}
 		value, ok := controlValue(&cfg, name)
 		if !ok {
 			return nil, configFailure(552, fmt.Sprintf("Unrecognized configuration key %q", key))
 		}
-		items = append(items, control.ConfigEntry{Name: name, Value: value, HasValue: value != "" || name != "CookieAuthFile"})
+		items = append(items, control.ConfigEntry{Name: name, Value: value, HasValue: value != "" || optionTypes[name] == "RouterList" || optionTypes[name] == "CommaList"})
 	}
 	return items, nil
 }
@@ -270,6 +290,7 @@ func setControlledSocksPort(cfg *config.Config, value string) *control.ConfigErr
 		}
 	}
 	cfg.SocksUnixPath = ""
+	cfg.SocksAddressExplicit = strings.Contains(value, ":")
 	cfg.SocksListenAddr = host
 	cfg.SocksPort = int(n)
 	cfg.SocksPortAuto = auto

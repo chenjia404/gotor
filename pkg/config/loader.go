@@ -687,6 +687,10 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 		// 未知键静默忽略
 	}
 
+	switch key {
+	case "HiddenServiceDir", "HiddenServicePort", "HiddenServiceVersion", "HiddenServiceMaxStreams", "HiddenServiceMaxStreamsCloseCircuit", "HiddenServicePoWDefensesEnabled":
+		cfg.hiddenServiceLines = append(cfg.hiddenServiceLines, HiddenServiceLine{key, value})
+	}
 	return nil
 }
 
@@ -831,6 +835,7 @@ func parseSocksPort(cfg *Config, value string) error {
 		return fmt.Errorf("empty SocksPort")
 	}
 	cfg.SocksPortAuto = false
+	cfg.SocksAddressExplicit = false
 	cfg.SocksUnixPath = ""
 	addrPort := fields[0]
 	if strings.HasPrefix(addrPort, "unix:") {
@@ -844,6 +849,7 @@ func parseSocksPort(cfg *Config, value string) error {
 			return fmt.Errorf("invalid SocksPort: %w", err)
 		}
 		cfg.SocksListenAddr = host
+		cfg.SocksAddressExplicit = true
 		if strings.EqualFold(portStr, "auto") {
 			cfg.SocksPort, cfg.SocksPortAuto = 0, true
 		} else {

@@ -38,6 +38,26 @@ func TestControllerAtomicSnapshots(t *testing.T) {
 	wg.Wait()
 }
 
+func TestControllerConfigCatalog(t *testing.T) {
+	c, _ := offlineController(t, "http://127.0.0.1:1", false)
+	catalog := c.controller.ConfigCatalog(false)
+	for _, line := range strings.Split(catalog, "\n") {
+		key, kind, ok := strings.Cut(line, " ")
+		if !ok || kind == "" {
+			t.Fatal("不完整的配置类型", key)
+		}
+		if _, err := c.controller.QueryConfig([]string{strings.ToLower(key)}); err != nil {
+			t.Error("目录中的键不能查询", key, err)
+		}
+	}
+	defaults := c.controller.ConfigCatalog(true)
+	for _, value := range []string{c.config.DataDirectory, "CookieAuthFile", "ControlPassword", "FallbackDir ", "HiddenServiceDir ", "SocksPort "} {
+		if strings.Contains(defaults, value) {
+			t.Fatal("内置默认值混入运行时配置")
+		}
+	}
+}
+
 func TestControllerAtomicEnable(t *testing.T) {
 	d := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(d.Close)
