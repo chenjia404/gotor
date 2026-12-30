@@ -24,12 +24,7 @@ type loadState struct {
 
 const maxIncludeDepth = 16
 
-// LoadFromFile loads configuration from a torrc-compatible file.
-// It parses the file line by line and updates the provided config.
-// Lines starting with # are treated as comments and ignored.
-// Empty lines are ignored.
-// Each configuration line follows the format: Key Value
-// 未知键静默忽略（与 C Tor 客户端兼容策略一致）。
+// LoadFromFile 读取 torrc，保留原有忽略未知键的行为。
 func LoadFromFile(path string, cfg *Config) error {
 	return loadFromFileDepth(path, cfg, &loadState{depth: 0})
 }
@@ -80,9 +75,9 @@ func loadFromFileDepth(path string, cfg *Config, st *loadState) error {
 		return err
 	}
 
-	flushPendingHS(cfg, st)
-
 	if st.depth == 0 {
+		// 包含文件相当于在当前位置插入配置，服务块可能在父文件中继续。
+		flushPendingHS(cfg, st)
 		if err := parseBridges(cfg); err != nil {
 			return fmt.Errorf("failed to parse bridges: %w", err)
 		}
@@ -125,7 +120,7 @@ func splitTorrcLine(line string) (key, value string, err error) {
 	if line == "" {
 		return "", "", nil
 	}
-	fields, err := tokenizeQuoted(line)
+	fields, err := tokenizeFields(line, true)
 	if err != nil {
 		return "", "", err
 	}
@@ -136,6 +131,11 @@ func splitTorrcLine(line string) (key, value string, err error) {
 }
 
 func tokenizeQuoted(s string) ([]string, error) {
+	return tokenizeFields(s, false)
+}
+
+// 只有解析原始 torrc 行时才去掉注释，已解引号的值可能含有井号。
+func tokenizeFields(s string, comments bool) ([]string, error) {
 	var out []string
 	var cur strings.Builder
 	inQuote := false
@@ -147,7 +147,10 @@ func tokenizeQuoted(s string) ([]string, error) {
 			escaped = false
 			continue
 		}
-		if c == '\\' && inQuote && i+1 < len(s) && s[i+1] == '"' {
+		if !inQuote && comments && c == '#' {
+			break
+		}
+		if c == '\\' && inQuote && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
 			escaped = true
 			continue
 		}
@@ -183,9 +186,11 @@ func flushPendingHS(cfg *Config, st *loadState) {
 	st.pendingHS = nil
 }
 
-// processConfigOption processes a single configuration option.
-// st 可为 nil（命令行覆盖时）。
+// 配置键不区分大小写，目录名及其他值保持原样。
 func processConfigOption(cfg *Config, key, value string, st *loadState) error {
+	if canonical, ok := torrcKeys[strings.ToLower(key)]; ok {
+		key = canonical
+	}
 	switch key {
 	case "SocksPort":
 		return parseSocksPort(cfg, value)
@@ -211,12 +216,6 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 
 	case "RunAsDaemon":
 		cfg.RunAsDaemon = parseBool(value)
-
-	case "ClientOnly":
-		cfg.ClientOnly = parseBool(value)
-
-	case "DisableNetwork":
-		cfg.DisableNetwork = parseBool(value)
 
 	case "HTTPTunnelPort":
 		return parseHTTPTunnelPort(cfg, value)
@@ -264,7 +263,7 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 	case "UnixSocksGroupWritable":
 		cfg.UnixSocksGroupWritable = parseBool(value)
 
-	case "SafeSocks", "TestSocks", "ClientRejectInternalAddresses":
+	case "SafeSocks", "TestSocks", "ClientRejectInternalAddresses", "DisableNetwork", "UseBridges", "CookieAuthentication", "ClientOnly":
 		enabled, valid := parseBoolValue(value)
 		if !valid {
 			return fmt.Errorf("%s 必须是布尔值", key)
@@ -276,6 +275,14 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 			cfg.TestSocks = enabled
 		case "ClientRejectInternalAddresses":
 			cfg.ClientRejectInternalAddresses = enabled
+		case "DisableNetwork":
+			cfg.DisableNetwork = enabled
+		case "UseBridges":
+			cfg.UseBridges = enabled
+		case "CookieAuthentication":
+			cfg.CookieAuthentication = enabled
+		case "ClientOnly":
+			cfg.ClientOnly = enabled
 		}
 
 	case "CircuitPadding":
@@ -327,9 +334,6 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 		}
 		cfg.NATDPort = p
 
-	case "CookieAuthentication":
-		cfg.CookieAuthentication = parseBool(value)
-
 	case "CookieAuthFile":
 		cfg.CookieAuthFile = value
 
@@ -370,9 +374,6 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 
 	case "UseEntryGuards":
 		cfg.UseEntryGuards = parseBool(value)
-
-	case "UseBridges":
-		cfg.UseBridges = parseBool(value)
 
 	case "Bridge":
 		cfg.BridgeAddresses = append(cfg.BridgeAddresses, value)

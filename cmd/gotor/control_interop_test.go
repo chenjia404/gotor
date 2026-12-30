@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -37,7 +38,9 @@ func TestGotorControllerLifecycle(t *testing.T) {
 		testControllerOnions(t, exe)
 	})
 	t.Run("StaticOptions", func(t *testing.T) { testStaticServiceOptions(t, exe) })
+	t.Run("MixedCase", func(t *testing.T) { testMixedTorrc(t, exe) })
 	if official := os.Getenv("GOTOR_TEST_TOR"); official != "" {
+		t.Run("OfficialMixedCase", func(t *testing.T) { testMixedTorrc(t, official) })
 		t.Run("OfficialStaticOptions", func(t *testing.T) { testStaticServiceOptions(t, official) })
 		t.Run("OfficialAutoPort", func(t *testing.T) {
 			testControllerDiscovery(t, official)
@@ -107,6 +110,28 @@ func TestGotorControllerLifecycle(t *testing.T) {
 			t.Fatal("启动失败时原身份被改写")
 		}
 	})
+}
+
+func testMixedTorrc(t *testing.T, exe string) {
+	dir := t.TempDir()
+	conf := "dISablenetWork 1 # \"注释\nsocksPORT 0\nControlport 0\ndatadirectory \"test # Dir\"\ncLiEnTReJeCtINTERNALAdDRESSES 0#注释\nsaFEsocks 1 #注释\n"
+	if err := os.WriteFile(filepath.Join(dir, "torrc"), []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-f", "torrc", "--testSOCKS", "1", "--dump-config", "short")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal("导出配置失败", err)
+	}
+	lines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+	for _, want := range []string{"DisableNetwork 1", "ClientRejectInternalAddresses 0", "SafeSocks 1", "TestSocks 1", "DataDirectory \"test # Dir\"", "SocksPort 0"} {
+		if !slices.Contains(lines, want) {
+			t.Error("导出配置缺少", want)
+		}
+	}
 }
 
 // 直接使用外部控制器的启动流程，不预留端口，不代生成控制口文件。

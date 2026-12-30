@@ -3,8 +3,55 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
+
+func TestTorrcMixedCase(t *testing.T) {
+	args := []string{"-f", "-", "--TESTsocks=1", "socksPORT", "0", "controlPORT", "0", "safesocks", "ON"}
+	body := "DisABleNetwork 1 # \"注释\nclientrejectinternaladdresses 0#行尾\nDataDirectory \"My # Dir\" #注释\n"
+	res, err := ParseCLIWithStdin(args, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := res.Config
+	if !cfg.DisableNetwork || cfg.ClientRejectInternalAddresses || !cfg.SafeSocks || !cfg.TestSocks || cfg.SocksEnabled() || cfg.ControlEnabled() || cfg.DataDirectory != "My # Dir" {
+		t.Fatal("混写配置键、行尾注释或引号导致选项丢失")
+	}
+	for _, key := range []string{"disablenetwork", "USEBRIDGES", "CookieAuthentication", "clientonly"} {
+		if err := LoadFromReader(strings.NewReader(key+" bad"), cfg); err == nil {
+			t.Fatal("错误的网络布尔值被接受", key)
+		}
+	}
+}
+
+func TestTorrcIncludedService(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("ports#1", "hiddenserviceport 80 127.0.0.1:8080 # 端口一\n")
+	path := write("torrc", "hiddenservicedir \"Site # A\"\n%include \"ports#1\" # 导入\nHiddenServicePort 443 127.0.0.1:8443\nHiddenServiceDir B\nHIDDENSERVICEPORT 22 127.0.0.1:2222\n")
+	cfg := DefaultCLIConfig()
+	if err := LoadFromFile(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.OnionServices) != 3 || cfg.OnionServices[1].ServiceDir != "Site # A" || cfg.OnionServices[2].ServiceDir != "B" {
+		t.Fatal("包含文件破坏了服务分组")
+	}
+	restored := DefaultCLIConfig()
+	if err := LoadFromReader(strings.NewReader(DumpConfig(cfg, "short")), restored); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.HiddenServiceLines(), restored.HiddenServiceLines()) {
+		t.Fatal("服务配置重新加载后顺序或取值改变")
+	}
+}
 
 func TestParseCLI_FlagsAndPositional(t *testing.T) {
 	dir := t.TempDir()

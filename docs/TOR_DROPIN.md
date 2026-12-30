@@ -7,6 +7,8 @@
 
 ## CLI（对齐 C Tor 0.4.9.x）
 
+torrc、标准输入和命令行中的已知配置键不区分大小写。配置文件中引号外的 `#` 开始行尾注释，路径包含井号时请用双引号包住整个路径。文件中的 `DisableNetwork`、`ClientOnly`、`UseBridges`、`CookieAuthentication` 和三个代理策略开关不接受无效布尔值。`%include` 可以在洋葱服务块中引入端口行，导出配置时保留服务目录和端口的相对顺序。
+
 ```bash
 gotor -f /etc/tor/torrc
 gotor --torrc-file /etc/tor/torrc

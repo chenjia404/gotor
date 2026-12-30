@@ -277,7 +277,7 @@ func DumpConfig(cfg *Config, mode string) string {
 			if p.v == "" && mode != "full" {
 				continue
 			}
-			lines = append(lines, p.k+" "+p.v)
+			lines = append(lines, p.k+" "+quoteTorrcValue(p.v))
 		}
 	}
 	for _, m := range cfg.MapAddress {
@@ -300,5 +300,18 @@ func DumpConfig(cfg *Config, mode string) string {
 		lines = append(lines, "FamilyID "+f)
 	}
 	sort.Strings(lines)
+	// 服务端口属于最近的目录，不能按键排序后再输出。
+	for _, item := range cfg.HiddenServiceLines() {
+		lines = append(lines, item.Name+" "+quoteTorrcValue(item.Value))
+	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// 引号内的井号不能被下次加载当作行尾注释。
+func quoteTorrcValue(value string) string {
+	if !strings.ContainsAny(value, "#\"") && strings.TrimSpace(value) == value {
+		return value
+	}
+	value = strings.ReplaceAll(value, "\\", "\\\\")
+	return "\"" + strings.ReplaceAll(value, "\"", "\\\"") + "\""
 }

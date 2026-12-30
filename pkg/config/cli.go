@@ -147,7 +147,7 @@ func ParseCLIWithStdin(args []string, stdin io.Reader) (*CLIResult, error) {
 			i++
 		case strings.HasPrefix(a, "--dbg-"):
 			i++
-			if i < len(args) && !strings.HasPrefix(args[i], "-") && !looksLikeTorrcKey(args[i]) {
+			if i < len(args) && !strings.HasPrefix(args[i], "-") && !isTorrcKey(args[i]) {
 				i++
 			}
 		case a == "-socks-port" || a == "--socks-port":
@@ -201,7 +201,7 @@ func ParseCLIWithStdin(args []string, stdin io.Reader) (*CLIResult, error) {
 		case strings.HasPrefix(a, "-"):
 			// 外部控制器通常以 --Key Value 形式传入配置。保留参数边界及覆盖顺序。
 			key, value, inline := strings.Cut(strings.TrimPrefix(a, "--"), "=")
-			if !strings.HasPrefix(a, "--") || !isTorrcKeyLookalike(key) {
+			if !strings.HasPrefix(a, "--") || !isTorrcKey(key) {
 				return nil, fmt.Errorf("unknown flag: %s", a)
 			}
 			if !inline {
@@ -320,13 +320,17 @@ func applyLegacyOverrides(cfg *Config, leg legacyOverrides) {
 	}
 }
 
-func isTorrcKeyLookalike(a string) bool {
+var torrcKeys = func() map[string]string {
+	keys := make(map[string]string)
 	for _, key := range KnownTorrcOptions() {
-		if key == a {
-			return true
-		}
+		keys[strings.ToLower(key)] = key
 	}
-	return false
+	return keys
+}()
+
+func isTorrcKey(a string) bool {
+	_, ok := torrcKeys[strings.ToLower(a)]
+	return ok
 }
 
 // findDefaultTorrc 对齐 C Tor：先 /etc/tor/torrc，再 $HOME/.torrc。
@@ -362,7 +366,7 @@ func applyPositionalOverrides(cfg *Config, args []string) error {
 		}
 		i++
 		var parts []string
-		for i < len(args) && !looksLikeTorrcKey(args[i]) && !strings.HasPrefix(args[i], "-") {
+		for i < len(args) && !isTorrcKey(args[i]) && !strings.HasPrefix(args[i], "-") {
 			parts = append(parts, args[i])
 			i++
 		}
@@ -373,23 +377,6 @@ func applyPositionalOverrides(cfg *Config, args []string) error {
 	}
 	flushPendingHS(cfg, st)
 	return nil
-}
-
-// looksLikeTorrcKey：下一个 token 是否更像配置键。
-func looksLikeTorrcKey(s string) bool {
-	if s == "" || strings.HasPrefix(s, "-") {
-		return false
-	}
-	if _, err := strconv.Atoi(s); err == nil {
-		return false
-	}
-	if strings.Contains(s, "/") || strings.Contains(s, ":") || strings.Contains(s, ".") {
-		return false
-	}
-	if s[0] >= 'A' && s[0] <= 'Z' {
-		return true
-	}
-	return false
 }
 
 // KnownTorrcOptions 列出 gotor 已识别的 torrc 键（--list-torrc-options）。
@@ -428,6 +415,7 @@ func KnownTorrcOptions() []string {
 		"IPv6Exit", "ReduceExitPolicy", "ExitPolicy", "ExitPolicyRejectPrivate",
 		"ExitPolicyRejectLocalInterfaces", "DirPort", "DirCache", "MyFamily", "FamilyID",
 		"PublishServerDescriptor", "AssumeReachable", "RelayBandwidthRate", "RelayBandwidthBurst",
+		"BandwidthRate", "BandwidthBurst",
 		"%include", "Include",
 	}
 }
