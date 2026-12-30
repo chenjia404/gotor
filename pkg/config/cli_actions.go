@@ -134,13 +134,10 @@ func DumpConfig(cfg *Config, mode string) string {
 		k, v string
 	}
 	all := []pair{
-		{"SocksPort", cfg.SocksPortValue()},
-		{"SocksListenAddr", cfg.SocksListenAddr},
 		{"ControlPort", cfg.ControlPortValue()},
 		{"ControlPortWriteToFile", cfg.ControlPortWriteToFile},
 		{"ControlListenAddr", cfg.ControlListenAddr},
 		{"ControlSocket", cfg.ControlSocket},
-		{"SocksUnixPath", cfg.SocksUnixPath},
 		{"DataDirectory", cfg.DataDirectory},
 		{"CacheDirectory", cfg.EffectiveCacheDirectory()},
 		{"PidFile", cfg.PidFile},
@@ -203,12 +200,9 @@ func DumpConfig(cfg *Config, mode string) string {
 		{"DoSRefuseSingleHopClient", formatBool(cfg.DoSRefuseSingleHopClient)},
 	}
 	defMap := map[string]string{
-		"SocksPort":                             fmt.Sprintf("%d", defaults.SocksPort),
-		"SocksListenAddr":                       defaults.SocksListenAddr,
 		"ControlPort":                           fmt.Sprintf("%d", defaults.ControlPort),
 		"ControlListenAddr":                     defaults.ControlListenAddr,
 		"ControlSocket":                         defaults.ControlSocket,
-		"SocksUnixPath":                         defaults.SocksUnixPath,
 		"DataDirectory":                         defaults.DataDirectory,
 		"CacheDirectory":                        defaults.EffectiveCacheDirectory(),
 		"PidFile":                               defaults.PidFile,
@@ -300,6 +294,12 @@ func DumpConfig(cfg *Config, mode string) string {
 		lines = append(lines, "FamilyID "+f)
 	}
 	sort.Strings(lines)
+	ports := cfg.SocksEndpoints()
+	if mode == "full" || len(ports) > 1 || ports[0].String() != defaults.SocksPortValue() {
+		for _, p := range ports {
+			lines = append(lines, "SocksPort "+p.String())
+		}
+	}
 	// 服务端口属于最近的目录，不能按键排序后再输出。
 	for _, item := range cfg.HiddenServiceLines() {
 		lines = append(lines, item.Name+" "+quoteTorrcValue(item.Value))

@@ -17,6 +17,7 @@ import (
 
 // loadState 跟踪 HiddenService 块与 Include 深度。
 type loadState struct {
+	socksSeen bool
 	pendingHS *OnionServiceConfig
 	depth     int
 	baseDir   string
@@ -127,6 +128,9 @@ func splitTorrcLine(line string) (key, value string, err error) {
 	if len(fields) == 0 {
 		return "", "", nil
 	}
+	if len(fields) > 1 && strings.EqualFold(fields[0], "SocksPort") && strings.HasPrefix(fields[1], "unix:") {
+		fields[1] = "unix:" + strconv.Quote(strings.TrimPrefix(fields[1], "unix:"))
+	}
 	return fields[0], strings.Join(fields[1:], " "), nil
 }
 
@@ -193,7 +197,7 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 	}
 	switch key {
 	case "SocksPort":
-		return parseSocksPort(cfg, value)
+		return cfg.addSocksPort(value, st)
 
 	case "SocksListenAddress":
 		// 弃用别名：host:port 或 port
@@ -682,11 +686,12 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 			return fmt.Errorf("include %s: %w", value, err)
 		}
 		for _, f := range files {
-			child := &loadState{depth: st.depth + 1, baseDir: st.baseDir, pendingHS: st.pendingHS}
+			child := &loadState{depth: st.depth + 1, baseDir: st.baseDir, pendingHS: st.pendingHS, socksSeen: st.socksSeen}
 			if err := loadFromFileDepth(f, cfg, child); err != nil {
 				return fmt.Errorf("include %s: %w", value, err)
 			}
 			st.pendingHS = child.pendingHS
+			st.socksSeen = child.socksSeen
 		}
 
 	default:
@@ -831,77 +836,15 @@ func parsePortOrAddr(value string) (port int, host string, err error) {
 	return p, "", nil
 }
 
-// parseSocksPort 支持：9050 | 0 | auto | 127.0.0.1:9050 | unix:/path | Isolate*
-func parseSocksPort(cfg *Config, value string) error {
-	fields, err := tokenizeQuoted(value)
-	if err != nil {
-		return err
-	}
-	if len(fields) == 0 {
-		return fmt.Errorf("empty SocksPort")
-	}
-	cfg.SocksPortAuto = false
-	cfg.SocksAddressExplicit = false
-	cfg.SocksUnixPath = ""
-	addrPort := fields[0]
-	if strings.HasPrefix(addrPort, "unix:") {
-		cfg.SocksUnixPath = strings.TrimPrefix(addrPort, "unix:")
-		cfg.SocksPort = 0
-	} else if strings.EqualFold(addrPort, "auto") {
-		cfg.SocksPort, cfg.SocksPortAuto = 0, true
-	} else if strings.Contains(addrPort, ":") {
-		host, portStr, err := splitHostPortLoose(addrPort)
-		if err != nil {
-			return fmt.Errorf("invalid SocksPort: %w", err)
-		}
-		cfg.SocksListenAddr = host
-		cfg.SocksAddressExplicit = true
-		if strings.EqualFold(portStr, "auto") {
-			cfg.SocksPort, cfg.SocksPortAuto = 0, true
-		} else {
-			p, err := strconv.Atoi(portStr)
-			if err != nil {
-				return fmt.Errorf("invalid SocksPort port: %s", portStr)
-			}
-			cfg.SocksPort = p
-		}
-	} else {
-		p, err := strconv.Atoi(addrPort)
-		if err != nil {
-			return fmt.Errorf("invalid SocksPort value: %s", addrPort)
-		}
-		cfg.SocksPort = p
-		if p == 0 {
-			cfg.SocksUnixPath = ""
-		}
-	}
-	for _, f := range fields[1:] {
-		switch strings.ToLower(f) {
-		case "isolatedestinations":
-			cfg.IsolateDestinations = true
-		case "isolatesocksauth":
-			cfg.IsolateSOCKSAuth = true
-		case "isolateclientport":
-			cfg.IsolateClientPort = true
-		case "isolateclientprotocol":
-			cfg.IsolateClientProtocol = true
-		default:
-			// 未知 flag 静默忽略
-		}
-	}
-	return nil
-}
-
 func parseSocksListenAddress(cfg *Config, value string) error {
 	fields := strings.Fields(value)
 	if len(fields) == 0 {
-		return fmt.Errorf("empty SocksListenAddress")
+		return fmt.Errorf("缺少 SocksListenAddress")
 	}
-	return parseSocksPort(cfg, fields[0])
+	return cfg.SetSocksPorts(fields[:1])
 }
 
-// parseORPort 支持：9001 | 0.0.0.0:9001 | [::<]:9001
-// parseControlPort 支持：9051 | 127.0.0.1:9051 | [::1]:9051
+// parseControlPort 支持单个端口或带地址的控制监听。
 func parseControlPort(cfg *Config, value string) error {
 	fields, err := tokenizeQuoted(value)
 	if err != nil {
@@ -1279,7 +1222,9 @@ func SaveToFile(path string, cfg *Config) error {
 
 	// Network settings
 	fmt.Fprintf(writer, "# Network Settings\n")
-	fmt.Fprintf(writer, "SocksPort %s\n", cfg.SocksPortValue())
+	for _, p := range cfg.SocksEndpoints() {
+		fmt.Fprintf(writer, "SocksPort %s\n", p.String())
+	}
 	fmt.Fprintf(writer, "ControlPort %s\n", cfg.ControlPortValue())
 	if cfg.ControlPortWriteToFile != "" {
 		fmt.Fprintf(writer, "ControlPortWriteToFile %s\n", cfg.ControlPortWriteToFile)

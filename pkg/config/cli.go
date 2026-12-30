@@ -297,6 +297,7 @@ func isNotExistErr(err error) bool {
 
 func applyLegacyOverrides(cfg *Config, leg legacyOverrides) {
 	if leg.socksSet {
+		cfg.socksPorts = nil
 		cfg.SocksPortAuto = false
 		cfg.SocksUnixPath = ""
 		cfg.SocksPort = leg.socksPort

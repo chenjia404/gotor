@@ -28,6 +28,8 @@ type Config struct {
 	ControlListenAddr      string // Control 绑定地址（默认 127.0.0.1；兼容 ControlPort addr:port）
 	SocksPortAuto          bool   // 监听时由系统分配，区别于端口 0 禁用
 	SocksAddressExplicit   bool   // 控制协议回读时保留显式配置的回环地址
+	socksPorts             []SocksEndpoint
+	torSocksDefaults       bool
 	ControlPortAuto        bool
 	ControlPortWriteToFile string // 控制器从此文件读取真实监听地址
 	ControlPassword        string // 明文控制口令（非 C Tor 标准；优先于空哈希时使用）
@@ -484,9 +486,23 @@ func (c *Config) Validate() error {
 	// Build a map of used ports to detect conflicts
 	usedPorts := make(map[int]string)
 
-	// SocksPort is always enabled if non-zero
-	if c.SocksPort > 0 {
-		usedPorts[c.SocksPort] = "SocksPort"
+	// 同一端口可分别绑定不同地址，不能重复声明同一个固定监听。
+	seenSocks := make(map[string]bool)
+	ports := c.SocksEndpoints()
+	for _, p := range ports {
+		if len(ports) > 1 && !p.Enabled() {
+			return fmt.Errorf("不能同时禁用和启用 SocksPort")
+		}
+		if p.Auto || !p.Enabled() {
+			continue
+		}
+		if seenSocks[p.Address()] {
+			return fmt.Errorf("重复的 SocksPort 监听")
+		}
+		seenSocks[p.Address()] = true
+		if p.Port > 0 {
+			usedPorts[p.Port] = "SocksPort"
+		}
 	}
 
 	// ControlPort is always enabled if non-zero
@@ -712,6 +728,7 @@ func (c *Config) Validate() error {
 // Clone creates a deep copy of the configuration
 func (c *Config) Clone() *Config {
 	clone := *c
+	clone.socksPorts = append([]SocksEndpoint(nil), c.socksPorts...)
 	clone.BridgeAddresses = append([]string{}, c.BridgeAddresses...)
 
 	// Deep copy parsed bridges
@@ -751,6 +768,7 @@ func (c *Config) Clone() *Config {
 func DefaultCLIConfig() *Config {
 	// DumpConfig 和控制端口状态查询也走这里，读取默认值不能打开套接字。
 	cfg := baseConfig(defaultTorDataDir(), 9050, 0)
+	cfg.torSocksDefaults = true
 	cfg.ClientRejectInternalAddresses = true
 	cfg.AllowUnauthenticatedControl = false
 	if cfg.CacheDirectory == "" {
