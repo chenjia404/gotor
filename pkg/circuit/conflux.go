@@ -146,7 +146,7 @@ func LinkConflux(ctx context.Context, primary, secondary *Circuit, timeout time.
 	if primary == nil || secondary == nil {
 		return nil, fmt.Errorf("conflux requires two circuits")
 	}
-	if primary == secondary {
+	if primary == secondary || primary.ID == secondary.ID {
 		return nil, fmt.Errorf("conflux legs must be distinct circuits")
 	}
 	if !primary.CongestionControlEnabled() || !secondary.CongestionControlEnabled() {
@@ -178,8 +178,23 @@ func LinkConflux(ctx context.Context, primary, secondary *Circuit, timeout time.
 	}
 	s.legs[0] = &confluxLeg{circ: primary, linkedCh: make(chan struct{}, 1)}
 	s.legs[1] = &confluxLeg{circ: secondary, linkedCh: make(chan struct{}, 1)}
-	primary.attachConflux(s)
-	secondary.attachConflux(s)
+	// 与控制口关闭操作按同一顺序持锁。不能把已保留拆除的路径挂到新配对上。
+	first, second := primary, secondary
+	if first.ID > second.ID {
+		first, second = second, first
+	}
+	first.mu.Lock()
+	second.mu.Lock()
+	ready := first.State == StateOpen && second.State == StateOpen && !first.controlClosing && !second.controlClosing &&
+		first.conflux == nil && second.conflux == nil
+	if ready {
+		first.conflux, second.conflux = s, s
+	}
+	second.mu.Unlock()
+	first.mu.Unlock()
+	if !ready {
+		return nil, fmt.Errorf("电路已关闭或已参与其他配对")
+	}
 
 	linkCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

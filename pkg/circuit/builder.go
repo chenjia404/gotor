@@ -123,6 +123,9 @@ func (b *Builder) BuildCircuit(ctx context.Context, p *path.Path, timeout time.D
 	// Build with timeout
 	buildCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if !circuit.beginBuild(cancel) {
+		return nil, fmt.Errorf("电路已在建路前关闭")
+	}
 
 	if !p.Guard.HasNtorKeys() {
 		circuit.SetState(StateFailed)
@@ -177,8 +180,9 @@ func (b *Builder) BuildCircuit(ctx context.Context, p *path.Path, timeout time.D
 
 	b.logger.Info("Extended to exit", "exit", p.Exit.Nickname)
 
-	// Mark circuit as open
-	circuit.SetState(StateOpen)
+	if !circuit.finishBuild() {
+		return nil, fmt.Errorf("电路已在建路期间关闭")
+	}
 	circuit.SetExitFilter(p.Exit)
 
 	b.logger.Info("Circuit built successfully", "circuit_id", circuit.ID, "hops", circuit.Length())
@@ -209,12 +213,17 @@ func (b *Builder) BuildFirstHop(ctx context.Context, guard *directory.Relay, tim
 	circuit.SetCCParams(b.ccParams)
 	buildCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if !circuit.beginBuild(cancel) {
+		return nil, fmt.Errorf("电路已在建路前关闭")
+	}
 
 	if _, err := b.handshakeAndCreateGuard(buildCtx, circuit, guard); err != nil {
 		circuit.Close()
 		return nil, err
 	}
-	circuit.SetState(StateOpen)
+	if !circuit.finishBuild() {
+		return nil, fmt.Errorf("电路已在建路期间关闭")
+	}
 	return circuit, nil
 }
 
@@ -231,9 +240,15 @@ func (b *Builder) handshakeAndCreateGuard(ctx context.Context, circuit *Circuit,
 		return nil, fmt.Errorf("link handshake with guard %s failed: %w", guard.Nickname, err)
 	}
 
-	circuit.SetConnection(guardConn)
 	mux := NewCellMux(guardConn, b.logger)
-	circuit.SetMux(mux)
+	circuit.mu.Lock()
+	if circuit.controlClosing || circuit.State == StateClosed {
+		circuit.mu.Unlock()
+		mux.Close()
+		return nil, fmt.Errorf("电路已在握手期间关闭")
+	}
+	circuit.conn, circuit.mux = guardConn, mux
+	circuit.mu.Unlock()
 	mux.RegisterCircuit(circuit)
 	mux.Start()
 

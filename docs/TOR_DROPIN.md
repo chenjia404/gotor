@@ -118,6 +118,8 @@ SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流
 
 按 [Tor 控制命令](https://spec.torproject.org/control-spec/commands.html#closestream) 发送 `CLOSESTREAM <流编号> 6` 关闭指定连接。缺少参数返回 512，编号不存在或原因超出字节范围返回 552，已接受关闭返回 250。控制器可从 CLOSED 事件看到本地原因，向远端发送的结束消息使用 [通用原因](https://spec.torproject.org/tor-spec/closing-streams.html)。开启联网验收时可运行 `TestRealControlledClose` 检查事件、状态和应用端断开。
 
+通过 `GETINFO circuit-status` 查询电路，发送 `CLOSECIRCUIT <电路编号> IfUnused` 只关闭空闲电路。仍有流占用时也会返回 250，可用状态列表确认电路是否保留。移除 `IfUnused` 会强制关闭电路及其连接。Conflux 的两条路径一并检查和释放，拆除后通过 `SETEVENTS CIRC` 可收到带有 `REASON=REQUESTED` 的关闭事件。
+
 ### 地址映射
 
 认证后发送 `MAPADDRESS alias.test=target.test` 即可改变后续 SOCKS 和 HTTP CONNECT 的目标。发送 `MAPADDRESS alias.test=alias.test` 删除。可用 `0.0.0.0`、`::0` 和 `.` 请求分配 IPv4、IPv6 或以 `.virtual` 结尾的主机名。控制连接断开后映射继续有效，进程退出后清空。

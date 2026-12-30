@@ -1,6 +1,37 @@
 package control
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
+
+type circuitCloser interface {
+	CloseControlCircuit(id uint32, ifUnused bool) bool
+}
+
+func (s *Server) handleCloseCircuit(conn *connection, args []string) {
+	if !conn.isAuthenticated() {
+		conn.writeReply(514, "Authentication required")
+		return
+	}
+	if len(args) == 0 {
+		conn.writeReply(512, "Bad arguments to CLOSECIRCUIT: Need at least 1 argument(s)")
+		return
+	}
+	ifUnused := false
+	for _, flag := range args[1:] {
+		if strings.EqualFold(flag, "IfUnused") {
+			ifUnused = true
+		}
+	}
+	id, err := strconv.ParseUint(args[0], 10, 32)
+	closer, ok := s.clientGetter.(circuitCloser)
+	if err != nil || id == 0 || !ok || !closer.CloseControlCircuit(uint32(id), ifUnused) {
+		conn.writeReply(552, "Unknown circuit")
+		return
+	}
+	conn.writeReply(250, "OK")
+}
 
 // 控制命令使用进程级流编号，不能拿电路内部的流号直接关闭连接。
 type streamCloser interface {

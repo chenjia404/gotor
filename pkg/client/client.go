@@ -882,6 +882,10 @@ func (c *Client) buildCircuitForTarget(ctx context.Context, target path.ExitTarg
 
 	// Add to legacy circuit list for backward compatibility
 	c.circuitsMu.Lock()
+	if circ.GetState() != circuit.StateOpen {
+		c.circuitsMu.Unlock()
+		return nil, fmt.Errorf("建路完成前电路已被关闭")
+	}
 	c.circuits = append(c.circuits, circ)
 	c.metrics.ActiveCircuits.Set(int64(len(c.circuits)))
 	c.circuitsMu.Unlock()
@@ -941,6 +945,10 @@ func (c *Client) tryLinkConflux(ctx context.Context, builder *circuit.Builder, f
 	// 第二腿也纳入列表，dirtiness / Stop 才能走到 Close 并拆套。
 	c.pathSelector.ConfirmGuard(secondPath.Guard.GetFingerprintHex())
 	c.circuitsMu.Lock()
+	if secondary.GetState() != circuit.StateOpen {
+		c.circuitsMu.Unlock()
+		return fmt.Errorf("配对完成前电路已被关闭")
+	}
 	c.circuits = append(c.circuits, secondary)
 	c.metrics.ActiveCircuits.Set(int64(len(c.circuits)))
 	c.circuitsMu.Unlock()

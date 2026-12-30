@@ -865,10 +865,9 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		s.trySendReply(conn, replyGeneralFailure, nil)
 		return
 	}
-	defer circ.ReleaseStreamID(streamID)
-
 	strm, err := s.streamMgr.CreateStreamWithID(streamID, circ.ID, hostStr, port)
 	if err != nil {
+		circ.ReleaseStreamID(streamID)
 		s.logger.Error("Failed to create stream", "error", err)
 		s.trySendReply(conn, replyGeneralFailure, nil)
 		return
@@ -881,9 +880,13 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		_, requested := strm.ControlCloseReason()
 		if connected || requested {
 			// 两个方向只发送一次 END，远端只看到通用原因。
-			_ = circ.EndStream(strm.ID, cell.EndReasonMisc)
+			if circ.GetState() != circuit.StateClosed {
+				_ = circ.EndStream(strm.ID, cell.EndReasonMisc)
+			}
+			circ.ReleaseStreamID(streamID)
 			s.publishClosed(strm, targetAddr)
 		} else {
+			circ.ReleaseStreamID(streamID)
 			s.publishStream(strm.ControlID, circ.ID, "FAILED", targetAddr)
 		}
 	}()

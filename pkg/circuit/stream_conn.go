@@ -90,7 +90,9 @@ func (s *StreamConn) Close() error {
 	s.closeOnce.Do(func() {
 		s.cancel()
 		// 发起端不向远端透露本地的具体关闭原因。
-		_ = s.circ.EndStream(s.id, cell.EndReasonMisc)
+		if s.circ.GetState() != StateClosed {
+			_ = s.circ.EndStream(s.id, cell.EndReasonMisc)
+		}
 		s.circ.ReleaseStreamID(s.id)
 		if s.onClose != nil {
 			s.onClose()

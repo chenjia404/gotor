@@ -42,6 +42,8 @@ func TestControllerOwnership(t *testing.T) {
 	defer a.Close()
 	defer b.Close()
 	check(a, "TAKEOWNERSHIP", 514)
+	check(a, "CLOSESTREAM 1 6", 514)
+	check(a, "CLOSECIRCUIT 1", 514)
 	for _, c := range []*textproto.Conn{a, b} {
 		check(c, "AUTHENTICATE", 250)
 		check(c, "TAKEOWNERSHIP", 250)

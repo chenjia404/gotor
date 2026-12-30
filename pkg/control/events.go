@@ -53,6 +53,7 @@ type CircuitEvent struct {
 	BuildFlags  string
 	Purpose     string
 	TimeCreated time.Time
+	Reason      string
 }
 
 // Type returns the event type
@@ -62,7 +63,11 @@ func (e *CircuitEvent) Type() EventType {
 
 // Format formats the event for transmission
 func (e *CircuitEvent) Format() string {
-	return "650 CIRC " + FormatCircuitStatusLine(e.CircuitID, e.Status, e.Path, e.BuildFlags, e.Purpose, e.TimeCreated)
+	line := "650 CIRC " + FormatCircuitStatusLine(e.CircuitID, e.Status, e.Path, e.BuildFlags, e.Purpose, e.TimeCreated)
+	if e.Reason != "" {
+		line += " REASON=" + e.Reason
+	}
+	return line
 }
 
 // LongName 是 control-spec VERBOSE_NAMES：`$` + 40 hex [`~` nickname]。

@@ -110,6 +110,19 @@ func TestRealControlledClose(t *testing.T) {
 	if start.StreamID != opened.StreamID || start.CircuitID != opened.CircuitID || !strings.HasPrefix(status("stream-status"), opened.StreamID+" SUCCEEDED "+opened.CircuitID+" ") {
 		t.Fatal("流事件与状态查询不一致")
 	}
+	listed := func(id string) bool {
+		t.Helper()
+		for _, line := range strings.Split(status("circuit-status"), "\n") {
+			if strings.HasPrefix(line, id+" BUILT ") {
+				return true
+			}
+		}
+		return false
+	}
+	request("CLOSECIRCUIT "+opened.CircuitID+" ignored IfUnused", "250")
+	if !listed(opened.CircuitID) {
+		t.Fatal("IfUnused 关闭了有流电路")
+	}
 	request("CLOSESTREAM "+opened.StreamID+" 256", "552")
 	request("CLOSESTREAM "+opened.StreamID+" 6 ignored", "250")
 	closed := next("CLOSED")
@@ -125,4 +138,53 @@ func TestRealControlledClose(t *testing.T) {
 		t.Fatal("已关闭的流仍在状态列表中")
 	}
 	t.Log("已核对真实流事件、状态、关闭原因、应用端 EOF 和重复关闭返回码")
+	if !listed(opened.CircuitID) {
+		t.Fatal("只关闭流却拆掉了电路")
+	}
+	if err := watcher.AddEventListener(events, bine.EventCodeCircuit); err != nil {
+		t.Fatal(err)
+	}
+	request("CLOSECIRCUIT "+opened.CircuitID+" IfUnused", "250")
+	if listed(opened.CircuitID) {
+		t.Fatal("释放流后未拆除空闲电路")
+	}
+	request("CLOSECIRCUIT "+opened.CircuitID, "552")
+waitCircuit:
+	for {
+		if err := watcher.HandleNextEvent(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case event := <-events:
+			if e, ok := event.(*bine.CircuitEvent); ok && e.CircuitID == opened.CircuitID {
+				if e.Status != "CLOSED" || e.Reason != "REQUESTED" {
+					t.Fatal("关闭电路事件不符")
+				}
+				t.Log("已核对 IfUnused 保留占用电路、关闭空闲电路和 CIRC 事件")
+				break waitCircuit
+			}
+		default:
+			t.Fatal("未收到电路事件")
+		}
+	}
+	_ = raw.Close()
+	// 再建立独立出口流，验证无 IfUnused 的关闭会传递到应用端。
+	second, err := dialer.DialContext(ctx, "tcp", "check.torproject.org:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	active := strings.Fields(status("stream-status"))
+	if len(active) < 4 || active[1] != "SUCCEEDED" || active[0] == opened.StreamID || active[2] == opened.CircuitID {
+		t.Fatal("新流未使用独立的流编号和可用电路")
+	}
+	request("CLOSECIRCUIT "+active[2], "250")
+	_ = second.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, err := second.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatal("强制拆路后应用端未收到 EOF", err)
+	}
+	if listed(active[2]) || status("stream-status") != "" {
+		t.Fatal("强制拆路后仍有残留状态")
+	}
+	t.Log("已核对强制关闭占用电路和应用端 EOF")
 }

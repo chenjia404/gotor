@@ -70,6 +70,8 @@ type Circuit struct {
 	streamManager    interface{}          // Stream manager (interface{} to avoid circular import)
 	nextStreamID     uint16               // 本电路下一个可用 StreamID（跳过 0）
 	usedStreamIDs    map[uint16]struct{}  // 已占用的 StreamID（BEGIN 与 RESOLVE 共用）
+	controlClosing   bool                 // 控制器已保留关闭操作，禁止分配新流。
+	cancelBuild      context.CancelFunc
 	// Flow control per tor-spec.txt §7.4 / proposal 324
 	packageWindow  int             // 还能发多少 DATA（经典窗口，或 Vegas 的 cwnd-inflight）
 	deliverWindow  int             // Circuit-level deliver window (cells we can receive)
@@ -209,6 +211,9 @@ func (c *Circuit) AddHSHop(hop *Hop) error {
 func (c *Circuit) SetState(state State) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.controlClosing {
+		return
+	}
 	c.State = state
 }
 
@@ -262,6 +267,8 @@ func (c *Circuit) Close() {
 		return
 	}
 	c.State = StateClosed
+	cancelBuild := c.cancelBuild
+	c.cancelBuild = nil
 	set := c.conflux
 	c.conflux = nil
 	mux := c.mux
@@ -272,6 +279,9 @@ func (c *Circuit) Close() {
 	c.relayReceiveChan = nil
 	c.mu.Unlock()
 
+	if cancelBuild != nil {
+		cancelBuild()
+	}
 	c.NotifyDestroyed(0)
 	c.wakeSenders()
 
@@ -693,6 +703,9 @@ func (c *Circuit) SetStreamManager(mgr interface{}) {
 func (c *Circuit) AllocateStreamID() (uint16, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.controlClosing || c.State == StateClosed {
+		return 0, fmt.Errorf("电路已关闭")
+	}
 
 	if c.usedStreamIDs == nil {
 		c.usedStreamIDs = make(map[uint16]struct{})

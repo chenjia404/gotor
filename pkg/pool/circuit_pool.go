@@ -3,6 +3,7 @@ package pool
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -253,6 +254,22 @@ func (p *CircuitPool) Put(circ *circuit.Circuit) {
 
 		p.circuits = append(p.circuits, circ)
 		p.logger.Debug("Returned circuit to pool", "circuit_id", circ.ID, "pool_size", len(p.circuits))
+	}
+}
+
+// DiscardClosed 释放控制器已拆除的电路所占的预建及隔离池名额。
+func (p *CircuitPool) DiscardClosed() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	closed := func(c *circuit.Circuit) bool { return c.GetState() == circuit.StateClosed }
+	p.circuits = slices.DeleteFunc(p.circuits, closed)
+	for key, group := range p.isolatedCircuits {
+		group = slices.DeleteFunc(group, closed)
+		if len(group) == 0 {
+			delete(p.isolatedCircuits, key)
+		} else {
+			p.isolatedCircuits[key] = group
+		}
 	}
 }
 
