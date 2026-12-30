@@ -150,9 +150,9 @@ func TestIsReady(t *testing.T) {
 		}
 		defer client.Stop()
 
-		// Add a mock circuit
-		circ := &circuit.Circuit{
-			ID: 1,
+		circ, err := client.circuitMgr.CreateCircuit()
+		if err != nil {
+			t.Fatal(err)
 		}
 		client.circuitsMu.Lock()
 		client.circuits = append(client.circuits, circ)
@@ -163,8 +163,16 @@ func TestIsReady(t *testing.T) {
 			logger: log,
 		}
 
+		if sc.IsReady() {
+			t.Error("刚创建的电路不能报告就绪")
+		}
+		circ.SetState(circuit.StateOpen)
 		if !sc.IsReady() {
-			t.Error("Expected IsReady() to return true with circuits")
+			t.Error("开放电路后应报告就绪")
+		}
+		circ.Close()
+		if sc.IsReady() {
+			t.Error("已关闭但仍在列表中的电路不能报告就绪")
 		}
 	})
 }
