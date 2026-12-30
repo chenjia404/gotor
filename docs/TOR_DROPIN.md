@@ -40,6 +40,12 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 要开控制口请显式写 `ControlPort 9051`（或 `ControlSocket`）。只要控制口会监听，gotor 会**默认启用 CookieAuthentication** 并写入 `DataDirectory/control_auth_cookie`（0600）；可与 `HashedControlPassword` 并存。CLI 路径**不接受**无认证的空 `AUTHENTICATE`。
 
+### 控制器接入
+
+客户端的 ControlPort 和 ControlSocket 等待控制器先发送 `PROTOCOLINFO 1`，连接后不主动发送问候行。认证方法和 Cookie 路径在同一条 AUTH 行中返回。口令使用带双引号的字符串或十六进制编码。成功的 `GETINFO` 在所有数据行后返回 `250 OK`。
+
+直接使用 Go 控制库时，`control.NewTorServer` 采用上述格式。原有 `NewServer*` 构造函数保留旧的问候行和应答格式。已通过本机 TCP 上的 bine 控制器测试 SAFECOOKIE、HASHEDPASSWORD 和连续查询。
+
 ## 已识别并尽量生效的 torrc 键
 
 | 键 | 行为 |

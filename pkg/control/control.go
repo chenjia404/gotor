@@ -8,10 +8,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +35,7 @@ type Server struct {
 	cookieFile   string
 	cookieBytes  []byte
 	requireAuth  bool // CLI：无认证方式时拒绝空 AUTHENTICATE
+	torProtocol  bool // 旧库入口保留主动问候及末行直接返回值的行为。
 
 	// Connection management
 	conns   map[net.Conn]*connection
@@ -169,6 +172,13 @@ func NewServerWithAuth(address string, clientGetter ClientInfoGetter, auth AuthO
 		ctx:          ctx,
 		cancel:       cancel,
 	}
+}
+
+// NewTorServer 创建遵循 Tor 控制协议的监听器，等待控制器先发命令。
+func NewTorServer(address string, getter ClientInfoGetter, auth AuthOptions, log *logger.Logger) *Server {
+	s := NewServerWithAuth(address, getter, auth, log)
+	s.torProtocol = true
+	return s
 }
 
 // GetEventDispatcher returns the event dispatcher for publishing events
@@ -333,8 +343,9 @@ func (s *Server) handleConnection(netConn net.Conn) {
 		s.connsMu.Unlock()
 	}()
 
-	// Send greeting
-	conn.writeReply(250, "OK")
+	if !s.torProtocol {
+		conn.writeReply(250, "OK")
+	}
 
 	// Process commands
 	for {
@@ -365,7 +376,6 @@ func (s *Server) handleConnection(netConn net.Conn) {
 			continue
 		}
 
-		s.logger.Debug("Control command received", "command", line)
 		s.handleCommand(conn, line)
 	}
 }
@@ -379,10 +389,15 @@ func (s *Server) handleCommand(conn *connection, line string) {
 	}
 
 	cmd := strings.ToUpper(parts[0])
+	// 参数可能包含控制口令、Cookie 或私有地址。
+	s.logger.Debug("收到控制命令", "command", cmd)
 	args := parts[1:]
 
 	switch cmd {
 	case "AUTHENTICATE":
+		if s.torProtocol && len(args) != 0 {
+			args = []string{strings.TrimSpace(strings.TrimSpace(line)[len(parts[0]):])}
+		}
 		s.handleAuthenticate(conn, args)
 	case "AUTHCHALLENGE":
 		s.handleAuthChallenge(conn, args)
@@ -516,6 +531,21 @@ func (s *Server) handleAuthenticate(conn *connection, args []string) {
 	token := strings.Join(args, " ")
 	token = strings.Trim(token, `"`)
 	raw, _ := decodeAuthToken(token)
+	if s.torProtocol {
+		// 控制器可以发送带引号的明文，或未加引号的十六进制字节。
+		var err error
+		if strings.HasPrefix(args[0], "\"") {
+			token, err = strconv.Unquote(args[0])
+			raw = []byte(token)
+		} else {
+			raw, err = hex.DecodeString(args[0])
+			token = string(raw)
+		}
+		if err != nil {
+			conn.writeReply(551, "Invalid authentication encoding")
+			return
+		}
+	}
 
 	ok := false
 	if s.cookieAuth && len(s.cookieBytes) > 0 && len(raw) > 0 {
@@ -576,10 +606,18 @@ func (s *Server) handleProtocolInfo(conn *connection, args []string) {
 		fmt.Sprintf("250-AUTH METHODS=%s", authMethods),
 	}
 	if s.cookieAuth && s.cookieFile != "" {
-		lines = append(lines, fmt.Sprintf("250-AUTH COOKIEFILE=\"%s\"", s.cookieFile))
+		if s.torProtocol {
+			lines[1] += fmt.Sprintf(" COOKIEFILE=%q", s.cookieFile)
+		} else {
+			lines = append(lines, fmt.Sprintf("250-AUTH COOKIEFILE=\"%s\"", s.cookieFile))
+		}
+	}
+	version := config.CompatTorVersion
+	if !s.torProtocol {
+		version += " (gotor)"
 	}
 	lines = append(lines,
-		fmt.Sprintf("250-VERSION Tor=%q", config.CompatTorVersion+" (gotor)"),
+		fmt.Sprintf("250-VERSION Tor=%q", version),
 		"250 OK",
 	)
 	conn.writeDataReply(lines)
@@ -612,12 +650,15 @@ func (s *Server) handleGetInfo(conn *connection, args []string) {
 			continue
 		}
 		prefix := "250-"
-		if i == len(args)-1 {
+		if !s.torProtocol && i == len(args)-1 {
 			prefix = "250 "
 		}
 		replies = append(replies, fmt.Sprintf("%s%s=%s", prefix, key, value))
 	}
 
+	if s.torProtocol {
+		replies = append(replies, "250 OK")
+	}
 	conn.writeDataReply(replies)
 }
 

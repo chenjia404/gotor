@@ -246,7 +246,7 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 	if auth.CookieAuthFile == "" && cfg.CookieAuthentication && cfg.DataDirectory != "" {
 		auth.CookieAuthFile = filepath.Join(cfg.DataDirectory, "control_auth_cookie")
 	}
-	client.controlServer = control.NewServerWithAuth(controlAddr, &clientStatsAdapter{client: client}, auth, log)
+	client.controlServer = control.NewTorServer(controlAddr, &clientStatsAdapter{client: client}, auth, log)
 	if cfg.ControlSocket != "" && cfg.ControlPort <= 0 {
 		client.controlServer.SetNetwork("unix")
 	}
