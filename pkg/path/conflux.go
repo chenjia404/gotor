@@ -105,9 +105,23 @@ func (s *Selector) SelectConfluxPathFor(target ExitTarget) (*Path, error) {
 }
 
 func (s *Selector) selectConfluxGuardFrom(first *Path) (*directory.Relay, error) {
+	if first == nil && s.guardManager != nil {
+		// 优先保留既有入口。入口不支持 Conflux 时由调用方回退到普通电路。
+		guard, err := s.selectGuard()
+		if err != nil {
+			return nil, err
+		}
+		if !confluxHopOK(guard) {
+			return nil, fmt.Errorf("当前入口不支持 Conflux")
+		}
+		return guard, nil
+	}
 	candidates := make([]*directory.Relay, 0)
 	for _, relay := range s.guards {
 		if !confluxHopOK(relay) || !relay.UsableAsGuard() {
+			continue
+		}
+		if s.biasDetector != nil && s.biasDetector.IsBiased(relay.Fingerprint) {
 			continue
 		}
 		if first != nil && (identityIn(relay, first.Guard, first.Middle, first.Exit) ||
@@ -119,11 +133,7 @@ func (s *Selector) selectConfluxGuardFrom(first *Path) (*directory.Relay, error)
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("no distinct Conflux-capable guard")
 	}
-	idx, err := weightedRandomIndex(candidates)
-	if err != nil {
-		return nil, err
-	}
-	return candidates[idx], nil
+	return s.selectGuardFrom(candidates)
 }
 
 func (s *Selector) selectConfluxExit(target ExitTarget, avoid *directory.Relay) (*directory.Relay, error) {

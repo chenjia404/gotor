@@ -298,18 +298,26 @@ func (s *Selector) SelectPathFor(target ExitTarget) (*Path, error) {
 // selectGuard selects a guard relay, preferring persistent guards
 // Avoids guards that appear to be biased based on path bias detection
 func (s *Selector) selectGuard() (*directory.Relay, error) {
-	if len(s.guards) == 0 {
+	return s.selectGuardFrom(s.guards)
+}
+
+// 普通电路与 Conflux 使用相同的入口记录。并发建路时串行完成查找和首次登记。
+func (s *Selector) selectGuardFrom(candidates []*directory.Relay) (*directory.Relay, error) {
+	if len(candidates) == 0 {
 		return nil, fmt.Errorf("no guard relays available")
 	}
 
 	// If we have a guard manager, try to use persistent guards first
 	if s.guardManager != nil {
+		s.guardManager.selectionMu.Lock()
+		defer s.guardManager.selectionMu.Unlock()
 		persistentGuards := s.guardManager.GetGuards()
 
 		// Try to find a persistent guard that's still in the current consensus and not biased
 		for _, pGuard := range persistentGuards {
-			for _, relay := range s.guards {
-				if relay.Fingerprint == pGuard.Fingerprint {
+			id := identityToHex(pGuard.Fingerprint)
+			for _, relay := range candidates {
+				if relay.GetFingerprintHex() == id || relayFP(relay) == id {
 					if !relay.UsableAsGuard() {
 						s.logger.Warn("Skipping persistent guard that is no longer usable",
 							"nickname", relay.Nickname,
@@ -335,8 +343,8 @@ func (s *Selector) selectGuard() (*directory.Relay, error) {
 	}
 
 	// Filter out biased / 非 Fast / MiddleOnly guards
-	availableGuards := make([]*directory.Relay, 0, len(s.guards))
-	for _, guard := range s.guards {
+	availableGuards := make([]*directory.Relay, 0, len(candidates))
+	for _, guard := range candidates {
 		if guard.UsableAsGuard() {
 			availableGuards = append(availableGuards, guard)
 		}
@@ -355,7 +363,7 @@ func (s *Selector) selectGuard() (*directory.Relay, error) {
 		if len(filtered) > 0 {
 			availableGuards = filtered
 			s.logger.Debug("Filtered biased guards",
-				"total", len(s.guards),
+				"total", len(candidates),
 				"available", len(filtered))
 		} else {
 			s.logger.Warn("All guards appear biased, using all guards")

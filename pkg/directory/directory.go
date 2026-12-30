@@ -171,6 +171,7 @@ type Client struct {
 
 // AuthorityCertCache caches authority signing certificates for consensus verification
 type AuthorityCertCache struct {
+	persistMu  sync.Mutex
 	mu         sync.RWMutex
 	certs      map[string]*AuthorityCert // Key: identity fingerprint (v3ident)
 	diskPath   string                    // DataDirectory/cached-certs；空则不落盘

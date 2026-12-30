@@ -15,6 +15,9 @@ import (
 	"time"
 
 	"github.com/cretz/bine/tor"
+	"github.com/opd-ai/go-tor/pkg/datadir"
+	"github.com/opd-ai/go-tor/pkg/directory"
+	"github.com/opd-ai/go-tor/pkg/path"
 )
 
 // 用外部控制器启动独立程序，由控制器解除离线状态、等待开放电路并发现 SOCKS。
@@ -30,13 +33,18 @@ func TestRealControlledClient(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
-	instance, err := tor.Start(ctx, &tor.StartConf{ExePath: exe, DataDir: t.TempDir()})
+	dir := t.TempDir()
+	instance, err := tor.Start(ctx, &tor.StartConf{ExePath: exe, DataDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
 		if err := instance.Close(); err != nil {
 			t.Errorf("关闭失败 %v", err)
+			return
+		}
+		if !t.Failed() {
+			checkBootstrapFiles(t, dir)
 		}
 	}()
 	bootstrap, stop := context.WithTimeout(ctx, 4*time.Minute)
@@ -73,4 +81,36 @@ func TestRealControlledClient(t *testing.T) {
 		t.Fatalf("Tor Project 未确认经 Tor 访问，HTTP 状态码 %d", resp.StatusCode)
 	}
 	t.Log("Tor Project 已确认 IsTor=true")
+}
+
+// 在进程退出后验证可重用的启动状态，避免同时读取正在被替换的文件。
+func checkBootstrapFiles(t *testing.T, dir string) {
+	t.Helper()
+	state, err := datadir.LoadState(filepath.Join(dir, datadir.StateFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed := make(map[string]bool)
+	for _, g := range state.Guards {
+		if g.Fields["in"] == "default" && g.Fields["confirmed_on"] != "" && g.Fields["confirmed_idx"] != "" &&
+			g.Fields["sampled_on"] != "" && g.Fields["listed"] == "1" && datadir.ValidRSAFingerprint(g.RSAID) {
+			confirmed[g.RSAID] = true
+		}
+	}
+	gm, err := path.NewGuardManager(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guards := gm.GetGuards()
+	if len(guards) == 0 || !guards[0].Confirmed || !confirmed[guards[0].Fingerprint] {
+		t.Fatal("重启后未恢复已确认的入口")
+	}
+	cache := directory.NewClient(nil)
+	if err := cache.EnableCertDiskCache(dir); err != nil {
+		t.Fatal(err)
+	}
+	if cache.CachedAuthorityCertCount() < 5 || cache.AuthorityCertHTTPFetches() != 0 {
+		t.Fatal("无法从磁盘恢复足够的权威证书")
+	}
+	t.Logf("已从磁盘恢复 %d 个已确认入口和 %d 份权威证书", len(confirmed), cache.CachedAuthorityCertCount())
 }

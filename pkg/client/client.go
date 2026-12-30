@@ -871,12 +871,12 @@ func (c *Client) buildCircuitForTarget(ctx context.Context, target path.ExitTarg
 	}
 
 	// Confirm the guard node as working (for persistence)
-	c.pathSelector.ConfirmGuard(selectedPath.Guard.Fingerprint)
+	c.pathSelector.ConfirmGuard(selectedPath.Guard.GetFingerprintHex())
 
 	// Publish GUARD event for confirmed guard
 	c.PublishEvent(&control.GuardEvent{
 		GuardType: "ENTRY",
-		Name:      fmt.Sprintf("$%s~%s", selectedPath.Guard.Fingerprint, selectedPath.Guard.Nickname),
+		Name:      fmt.Sprintf("$%s~%s", selectedPath.Guard.GetFingerprintHex(), selectedPath.Guard.Nickname),
 		Status:    "GOOD",
 	})
 
@@ -939,6 +939,7 @@ func (c *Client) tryLinkConflux(ctx context.Context, builder *circuit.Builder, f
 	}
 
 	// 第二腿也纳入列表，dirtiness / Stop 才能走到 Close 并拆套。
+	c.pathSelector.ConfirmGuard(secondPath.Guard.GetFingerprintHex())
 	c.circuitsMu.Lock()
 	c.circuits = append(c.circuits, secondary)
 	c.metrics.ActiveCircuits.Set(int64(len(c.circuits)))

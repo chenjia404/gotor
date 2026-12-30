@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -67,6 +68,8 @@ type GuardManager struct {
 	stateFile   string
 	state       GuardState
 	mu          sync.RWMutex
+	saveMu      sync.Mutex
+	selectionMu sync.Mutex
 	maxGuards   int
 	guardExpiry time.Duration
 
@@ -180,30 +183,24 @@ func (gm *GuardManager) load() error {
 
 // Save saves guard state to disk
 func (gm *GuardManager) Save() error {
+	// 两种格式写同一份快照。磁盘操作不持有状态锁，避免与并发确认互相等待。
+	gm.saveMu.Lock()
+	defer gm.saveMu.Unlock()
+	gm.mu.Lock()
+	gm.state.LastUpdated = time.Now()
+	snapshot := GuardState{LastUpdated: gm.state.LastUpdated, Guards: append([]GuardEntry(nil), gm.state.Guards...)}
+	gm.mu.Unlock()
 	// Use enhanced persistence if available
 	if gm.persistence != nil {
-		gm.mu.RLock()
-		guards := make([]GuardEntry, len(gm.state.Guards))
-		copy(guards, gm.state.Guards)
-		gm.mu.RUnlock()
-
 		ctx := context.Background()
-		if err := gm.persistence.Save(ctx, guards); err != nil {
+		if err := gm.persistence.Save(ctx, snapshot.Guards); err != nil {
 			return err
 		}
-		if err := gm.saveTorState(); err != nil {
-			gm.logger.Warn("Failed to write C Tor state file", "error", err)
-		}
-		return nil
+		return gm.saveTorState(snapshot.Guards)
 	}
 
 	// Legacy save
-	gm.mu.RLock()
-	defer gm.mu.RUnlock()
-
-	gm.state.LastUpdated = time.Now()
-
-	data, err := json.MarshalIndent(gm.state, "", "  ")
+	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal guard state: %w", err)
 	}
@@ -218,11 +215,8 @@ func (gm *GuardManager) Save() error {
 		return fmt.Errorf("failed to rename guard state file: %w", err)
 	}
 
-	gm.logger.Debug("Saved guard state", "guards", len(gm.state.Guards))
-	if err := gm.saveTorState(); err != nil {
-		gm.logger.Warn("Failed to write C Tor state file", "error", err)
-	}
-	return nil
+	gm.logger.Debug("Saved guard state", "guards", len(snapshot.Guards))
+	return gm.saveTorState(snapshot.Guards)
 }
 
 // GetGuards returns the list of persisted guards that are still valid
@@ -252,10 +246,9 @@ func (gm *GuardManager) AddGuard(relay *directory.Relay) error {
 
 	// Check if guard already exists
 	for i, guard := range gm.state.Guards {
-		if guard.Fingerprint == relay.Fingerprint {
+		if identityToHex(guard.Fingerprint) == relayFP(relay) {
 			// Update existing guard
 			gm.state.Guards[i].LastUsed = now
-			gm.state.Guards[i].Confirmed = true
 			gm.logger.Debug("Updated existing guard", "nickname", relay.Nickname)
 			return nil
 		}
@@ -283,7 +276,7 @@ func (gm *GuardManager) AddGuard(relay *directory.Relay) error {
 
 	// Add new guard
 	entry := GuardEntry{
-		Fingerprint: relay.Fingerprint,
+		Fingerprint: relayFP(relay),
 		Nickname:    relay.Nickname,
 		Address:     relay.Address,
 		FirstUsed:   now,
@@ -303,7 +296,7 @@ func (gm *GuardManager) ConfirmGuard(fingerprint string) error {
 	defer gm.mu.Unlock()
 
 	for i, guard := range gm.state.Guards {
-		if guard.Fingerprint == fingerprint {
+		if identityToHex(guard.Fingerprint) == identityToHex(fingerprint) {
 			gm.state.Guards[i].Confirmed = true
 			gm.state.Guards[i].LastUsed = time.Now()
 			gm.logger.Info("Confirmed guard", "nickname", guard.Nickname)
@@ -320,7 +313,7 @@ func (gm *GuardManager) RemoveGuard(fingerprint string) error {
 	defer gm.mu.Unlock()
 
 	for i, guard := range gm.state.Guards {
-		if guard.Fingerprint == fingerprint {
+		if identityToHex(guard.Fingerprint) == identityToHex(fingerprint) {
 			gm.state.Guards = append(gm.state.Guards[:i], gm.state.Guards[i+1:]...)
 			gm.logger.Info("Removed guard", "nickname", guard.Nickname)
 			return nil
@@ -415,6 +408,12 @@ func (gm *GuardManager) GetBackupPaths() []string {
 	return gm.persistence.GetBackupPaths()
 }
 
+const guardTimeFormat = "2006-01-02T15:04:05"
+
+func defaultGuard(g datadir.GuardRecord) bool {
+	return (g.Fields["in"] == "default" || g.Fields["in"] == "") && g.Fields["bridge_addr"] == ""
+}
+
 func (gm *GuardManager) loadTorState() (bool, error) {
 	if gm.torStatePath == "" {
 		return false, nil
@@ -427,16 +426,30 @@ func (gm *GuardManager) loadTorState() (bool, error) {
 	}
 	now := time.Now()
 	guards := make([]GuardEntry, 0, len(sf.Guards))
+	indices := make(map[string]int)
 	for _, g := range sf.Guards {
+		if !defaultGuard(g) {
+			continue
+		}
 		if !datadir.ValidRSAFingerprint(g.RSAID) {
 			gm.logger.Warn("忽略 state 中格式无效的 Guard rsa_id", "rsa_id", g.RSAID)
 			continue
 		}
-		confirmed := g.Fields["confirmed_on"] != "" || g.Fields["confirmed_idx"] != ""
+		sampled, err := time.Parse(guardTimeFormat, g.Fields["sampled_on"])
+		if err != nil {
+			sampled = now
+		}
+		index, err := strconv.Atoi(g.Fields["confirmed_idx"])
+		if err == nil && index >= 0 {
+			indices[g.RSAID] = index
+		} else {
+			indices[g.RSAID] = len(sf.Guards)
+		}
+		confirmed := g.Fields["confirmed_on"] != "" || (err == nil && index >= 0)
 		guards = append(guards, GuardEntry{
 			Fingerprint: g.RSAID,
 			Nickname:    g.Nickname,
-			FirstUsed:   now,
+			FirstUsed:   sampled,
 			LastUsed:    now,
 			Confirmed:   confirmed,
 		})
@@ -444,6 +457,13 @@ func (gm *GuardManager) loadTorState() (bool, error) {
 	if len(guards) == 0 {
 		return false, nil
 	}
+	// state 中行的排列顺序不代表确认顺序。
+	sort.SliceStable(guards, func(i, j int) bool {
+		if guards[i].Confirmed != guards[j].Confirmed {
+			return guards[i].Confirmed
+		}
+		return indices[guards[i].Fingerprint] < indices[guards[j].Fingerprint]
+	})
 	gm.mu.Lock()
 	gm.state.Guards = guards
 	gm.state.LastUpdated = now
@@ -452,25 +472,50 @@ func (gm *GuardManager) loadTorState() (bool, error) {
 	return true, nil
 }
 
-func (gm *GuardManager) saveTorState() error {
+func (gm *GuardManager) saveTorState(guards []GuardEntry) error {
 	if gm.torStatePath == "" {
 		return nil
 	}
-	gm.mu.RLock()
-	guards := append([]GuardEntry(nil), gm.state.Guards...)
-	gm.mu.RUnlock()
 	torStateFileMu.Lock()
 	defer torStateFileMu.Unlock()
 	return datadir.WithStateFile(gm.torStatePath, "Tor 0.4.9.11 (gotor)", func(existing *datadir.StateFile) error {
-		existing.Guards = existing.Guards[:0]
+		// 只更新默认入口组。网桥、其他入口组和未知扩展字段由原写入者管理。
+		old := make(map[string]map[string]string)
+		keep := make([]datadir.GuardRecord, 0, len(existing.Guards))
+		for _, rec := range existing.Guards {
+			if defaultGuard(rec) {
+				old[rec.RSAID] = rec.Fields
+			} else {
+				keep = append(keep, rec)
+			}
+		}
+		existing.Guards = keep
+		confirmed := 0
 		for _, g := range guards {
-			fields := map[string]string{"in": "default"}
+			id := identityToHex(g.Fingerprint)
+			if !datadir.ValidRSAFingerprint(id) {
+				continue
+			}
+			fields := old[id]
+			if fields == nil {
+				fields = make(map[string]string)
+			}
+			fields["in"] = "default"
+			if fields["sampled_on"] == "" {
+				fields["sampled_on"] = g.FirstUsed.UTC().Format(guardTimeFormat)
+			}
+			if fields["listed"] == "" {
+				fields["listed"] = "1"
+			}
 			if g.Confirmed {
-				fields["confirmed_on"] = g.LastUsed.UTC().Format("2006-01-02T15:04:05")
-				fields["confirmed_idx"] = "0"
+				if fields["confirmed_on"] == "" {
+					fields["confirmed_on"] = g.LastUsed.UTC().Format(guardTimeFormat)
+				}
+				fields["confirmed_idx"] = strconv.Itoa(confirmed)
+				confirmed++
 			}
 			existing.Guards = append(existing.Guards, datadir.GuardRecord{
-				RSAID:    strings.ToUpper(g.Fingerprint),
+				RSAID:    id,
 				Nickname: g.Nickname,
 				Fields:   fields,
 			})

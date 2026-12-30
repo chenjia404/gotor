@@ -120,7 +120,8 @@ DNSPort 127.0.0.1:5353
 ## DataDirectory（C Tor 同名）
 
 - `lock`（flock；占用则退出）
-- `state`（含 `Guard in=default rsa_id=... nickname=...`；读优先于 `guard_state.json`，写两者；`rsa_id` 须为 40 位十六进制，否则丢弃并回退 json）
+- `state` 按 [Tor 入口状态格式](https://spec.torproject.org/guard-spec/appendices.html) 保存默认入口组，读取时优先于 `guard_state.json`。共识中的 Base64 身份转成 40 位十六进制的 `rsa_id`。写回时保留其他入口组及扩展字段。普通电路和 Conflux 首条路径复用同一入口，第二条路径单独筛选并记录入口。入口不支持 Conflux 时优先保留入口，回退到普通电路。
+- 设置 `GOTOR_TEST_TOR` 为官方 Tor 可执行文件路径后，运行 `go test -count=1 ./pkg/path -run '^TestGuardStateOfficialRoundTrip$'` 可用临时目录验证官方程序离线读取和写回合成入口记录。该测试不验证完整入口轮换算法。
 - `control_auth_cookie`
 - `keys/`（`--keygen` / `--list-fingerprint`；可读 C Tor `secret_id_key` / `ed25519_master_id_secret_key` / `secret_onion_key_ntor`）
 - HiddenServiceDir 支持 C Tor v3 身份与旧版 gotor 身份，见下文

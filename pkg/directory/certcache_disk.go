@@ -119,6 +119,9 @@ func (c *AuthorityCertCache) loadFromDisk() error {
 }
 
 func (c *AuthorityCertCache) persistToDisk() {
+	// 多份权威证书可并发下载。先串行化再取快照，防止旧快照覆盖新证书。
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
 	c.mu.RLock()
 	path := c.diskPath
 	ids := make([]string, 0, len(c.certs))
