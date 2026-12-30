@@ -442,13 +442,11 @@ func (s *Service) stop(save bool) error {
 	// Stop health checking
 	s.introManager.StopHealthChecking()
 
-	// Close all active streams
+	// 先取消拨号，避免关闭已有流时新连接仍能注册。
+	s.cancel()
 	if s.streamManager != nil {
 		s.streamManager.CloseAll()
 	}
-
-	// Cancel context to stop background tasks
-	s.cancel()
 
 	// Clean up introduction points
 	for _, intro := range s.introPoints {
@@ -1452,6 +1450,20 @@ func (s *Service) handleIntroCircuitCells(circ CircuitInterface, established cha
 // handleRendezvousCircuitCells monitors a rendezvous circuit for incoming relay cells
 // and dispatches them to the stream manager (Task 9.3.1)
 func (s *Service) handleRendezvousCircuitCells(circ CircuitInterface) {
+	defer func() {
+		s.streamManager.CloseCircuit(circ.GetID())
+		if closer, ok := circ.(interface{ Close() }); ok {
+			closer.Close()
+		}
+		s.mu.Lock()
+		for cookie, id := range s.rendezvousCircuits {
+			if id == circ.GetID() {
+				delete(s.rendezvousCircuits, cookie)
+				delete(s.pendingIntros, cookie)
+			}
+		}
+		s.mu.Unlock()
+	}()
 	s.logger.Info("Starting rendezvous circuit relay cell handler",
 		"circuit_id", circ.GetID())
 
@@ -1471,10 +1483,10 @@ func (s *Service) handleRendezvousCircuitCells(circ CircuitInterface) {
 			default:
 			}
 
-			s.logger.Debug("Error receiving relay cell",
-				"circuit_id", circ.GetID(),
-				"error", err)
-			continue
+			if errors.Is(err, context.DeadlineExceeded) {
+				continue
+			}
+			return
 		}
 
 		// Dispatch based on relay command
@@ -1504,7 +1516,8 @@ func (s *Service) handleRendezvousCircuitCells(circ CircuitInterface) {
 				"stream_id", relayCell.StreamID,
 				"data_len", len(relayCell.Data))
 
-			if err := s.streamManager.HandleRelayData(
+			if err := s.streamManager.HandleCircuitData(
+				circ.GetID(),
 				relayCell.StreamID,
 				relayCell.Data,
 			); err != nil {
@@ -1519,7 +1532,7 @@ func (s *Service) handleRendezvousCircuitCells(circ CircuitInterface) {
 				"circuit_id", circ.GetID(),
 				"stream_id", relayCell.StreamID)
 
-			if err := s.streamManager.HandleRelayEnd(relayCell.StreamID); err != nil {
+			if err := s.streamManager.HandleCircuitEnd(circ.GetID(), relayCell.StreamID); err != nil {
 				s.logger.Error("Failed to handle RELAY_END",
 					"stream_id", relayCell.StreamID,
 					"error", err)

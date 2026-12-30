@@ -21,6 +21,7 @@ import (
 
 // ServiceStream represents an active stream connection from client to service
 type ServiceStream struct {
+	manager    *ServiceStreamManager
 	StreamID   uint16
 	CircuitID  uint32
 	TargetPort int
@@ -36,10 +37,16 @@ type ServiceStream struct {
 	closed     bool
 }
 
-// ServiceStreamManager manages streams for an onion service
+// 流编号只在单条会合电路内唯一。
+type serviceStreamKey struct {
+	circuit uint32
+	stream  uint16
+}
+
+// ServiceStreamManager 管理服务的各条会合电路及后端连接。
 type ServiceStreamManager struct {
 	service *Service
-	streams map[uint16]*ServiceStream
+	streams map[serviceStreamKey]*ServiceStream
 	mu      sync.RWMutex
 	logger  *logger.Logger
 	metrics MetricsCollector
@@ -58,7 +65,7 @@ func NewServiceStreamManager(service *Service, log *logger.Logger) *ServiceStrea
 
 	return &ServiceStreamManager{
 		service: service,
-		streams: make(map[uint16]*ServiceStream),
+		streams: make(map[serviceStreamKey]*ServiceStream),
 		logger:  log.Component("service-stream-manager"),
 		metrics: metrics,
 	}
@@ -75,6 +82,16 @@ func NewServiceStreamManager(service *Service, log *logger.Logger) *ServiceStrea
 //
 // Returns error if the stream cannot be established
 func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint16, data []byte, circuit CircuitInterface) error {
+	if circuit == nil || circuitID != circuit.GetID() || streamID == 0 {
+		return fmt.Errorf("会合电路或流编号无效")
+	}
+	key := serviceStreamKey{circuitID, streamID}
+	sm.mu.RLock()
+	existing := sm.streams[key]
+	sm.mu.RUnlock()
+	if existing != nil {
+		return fmt.Errorf("同一会合电路上的流编号重复")
+	}
 	sm.logger.Info("Received RELAY_BEGIN",
 		"circuit_id", circuitID,
 		"stream_id", streamID,
@@ -141,6 +158,7 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 
 	// Create service stream
 	stream := &ServiceStream{
+		manager:    sm,
 		StreamID:   streamID,
 		CircuitID:  circuitID,
 		TargetPort: targetPort,
@@ -155,7 +173,13 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 
 	// Register stream
 	sm.mu.Lock()
-	sm.streams[streamID] = stream
+	if sm.streams[key] != nil || ctx.Err() != nil {
+		sm.mu.Unlock()
+		cancel()
+		_ = conn.Close()
+		return fmt.Errorf("服务已停止或流编号重复")
+	}
+	sm.streams[key] = stream
 	sm.mu.Unlock()
 
 	// Record stream creation
@@ -167,7 +191,6 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 	if err := sm.sendRelayConnected(circuit, circuitID, streamID); err != nil {
 		sm.logger.Error("Failed to send RELAY_CONNECTED", "error", err)
 		_ = stream.Close()
-		_ = conn.Close()
 		return err
 	}
 
@@ -182,13 +205,41 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 	return nil
 }
 
-// HandleRelayData handles incoming RELAY_DATA cell and forwards to backend
-func (sm *ServiceStreamManager) HandleRelayData(streamID uint16, data []byte) error {
+// 兼容旧库调用。只有流编号在所有电路中唯一时才允许省略电路编号。
+func (sm *ServiceStreamManager) lookup(circuitID *uint32, streamID uint16) (*ServiceStream, error) {
 	sm.mu.RLock()
-	stream, exists := sm.streams[streamID]
-	sm.mu.RUnlock()
+	defer sm.mu.RUnlock()
+	if circuitID != nil {
+		return sm.streams[serviceStreamKey{*circuitID, streamID}], nil
+	}
+	var found *ServiceStream
+	for key, stream := range sm.streams {
+		if key.stream != streamID {
+			continue
+		}
+		if found != nil {
+			return nil, fmt.Errorf("多条电路共用该流编号，必须指定电路")
+		}
+		found = stream
+	}
+	return found, nil
+}
 
-	if !exists {
+// HandleRelayData 保留不指定电路的旧接口。
+func (sm *ServiceStreamManager) HandleRelayData(streamID uint16, data []byte) error {
+	return sm.handleRelayData(nil, streamID, data)
+}
+
+func (sm *ServiceStreamManager) HandleCircuitData(circuitID uint32, streamID uint16, data []byte) error {
+	return sm.handleRelayData(&circuitID, streamID, data)
+}
+
+func (sm *ServiceStreamManager) handleRelayData(circuitID *uint32, streamID uint16, data []byte) error {
+	stream, err := sm.lookup(circuitID, streamID)
+	if err != nil {
+		return err
+	}
+	if stream == nil {
 		sm.logger.Warn("RELAY_DATA for unknown stream", "stream_id", streamID)
 		return fmt.Errorf("unknown stream %d", streamID)
 	}
@@ -213,29 +264,46 @@ func (sm *ServiceStreamManager) HandleRelayData(streamID uint16, data []byte) er
 
 // HandleRelayEnd handles RELAY_END cell from client
 func (sm *ServiceStreamManager) HandleRelayEnd(streamID uint16) error {
-	sm.mu.RLock()
-	stream, exists := sm.streams[streamID]
-	sm.mu.RUnlock()
+	return sm.handleRelayEnd(nil, streamID)
+}
 
-	if !exists {
-		sm.logger.Debug("RELAY_END for unknown stream", "stream_id", streamID)
-		return nil
+func (sm *ServiceStreamManager) HandleCircuitEnd(circuitID uint32, streamID uint16) error {
+	return sm.handleRelayEnd(&circuitID, streamID)
+}
+
+func (sm *ServiceStreamManager) handleRelayEnd(circuitID *uint32, streamID uint16) error {
+	stream, err := sm.lookup(circuitID, streamID)
+	if err != nil || stream == nil {
+		return err
 	}
+	return stream.Close()
+}
 
-	sm.logger.Info("Received RELAY_END", "stream_id", streamID)
-	_ = stream.Close()
-
-	// Remove from manager
+func (sm *ServiceStreamManager) remove(stream *ServiceStream) {
+	key := serviceStreamKey{stream.CircuitID, stream.StreamID}
 	sm.mu.Lock()
-	delete(sm.streams, streamID)
+	if sm.streams[key] == stream {
+		delete(sm.streams, key)
+	}
 	sm.mu.Unlock()
-
-	// Record stream closure
 	if sm.metrics != nil {
 		sm.metrics.RecordOnionServiceStream(false)
 	}
+}
 
-	return nil
+// CloseCircuit 在会合电路终止时只释放该电路的连接。
+func (sm *ServiceStreamManager) CloseCircuit(id uint32) {
+	sm.mu.RLock()
+	var streams []*ServiceStream
+	for key, stream := range sm.streams {
+		if key.circuit == id {
+			streams = append(streams, stream)
+		}
+	}
+	sm.mu.RUnlock()
+	for _, stream := range streams {
+		_ = stream.Close()
+	}
 }
 
 // connectToBackend establishes connection to local service
@@ -323,19 +391,7 @@ func (s *ServiceStream) forwardToCircuit() {
 			return
 		}
 
-		n, err := s.conn.Read(buffer)
-		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				// Timeout is expected, continue
-				continue
-			}
-			if err != io.EOF {
-				s.logger.Error("Backend read error",
-					"stream_id", s.StreamID,
-					"error", err)
-			}
-			return
-		}
+		n, readErr := s.conn.Read(buffer)
 
 		if n > 0 {
 			// Send RELAY_DATA to client
@@ -357,6 +413,17 @@ func (s *ServiceStream) forwardToCircuit() {
 				s.metrics.RecordOnionServiceStreamData(int64(n))
 			}
 		}
+		if readErr != nil {
+			if netErr, ok := readErr.(net.Error); ok && netErr.Timeout() {
+				continue
+			}
+			reason := cell.EndReasonConnReset
+			if readErr == io.EOF {
+				reason = cell.EndReasonDone
+			}
+			s.finish(reason)
+			return
+		}
 	}
 }
 
@@ -371,6 +438,11 @@ func (s *ServiceStream) forwardFromCircuit() {
 
 // Close closes the stream and backend connection
 func (s *ServiceStream) Close() error {
+	s.finish(0)
+	return nil
+}
+
+func (s *ServiceStream) finish(reason byte) {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		if s.closed {
@@ -380,12 +452,18 @@ func (s *ServiceStream) Close() error {
 		s.closed = true
 		s.mu.Unlock()
 
+		if s.manager != nil && reason != 0 && s.ctx.Err() == nil {
+			_ = s.manager.sendRelayEnd(s.circuit, s.CircuitID, s.StreamID, reason)
+		}
 		if s.cancel != nil {
 			s.cancel()
 		}
 
 		if s.conn != nil {
 			_ = s.conn.Close()
+		}
+		if s.manager != nil {
+			s.manager.remove(s)
 		}
 
 		if s.logger != nil {
@@ -394,7 +472,6 @@ func (s *ServiceStream) Close() error {
 				"target", s.TargetAddr)
 		}
 	})
-	return nil
 }
 
 // GetActiveStreamCount returns the number of active streams
@@ -411,7 +488,7 @@ func (sm *ServiceStreamManager) CloseAll() {
 	for _, s := range sm.streams {
 		streams = append(streams, s)
 	}
-	sm.streams = make(map[uint16]*ServiceStream)
+	sm.streams = make(map[serviceStreamKey]*ServiceStream)
 	sm.mu.Unlock()
 
 	for _, s := range streams {

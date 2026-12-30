@@ -4,6 +4,7 @@ package onion
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -12,6 +13,80 @@ import (
 	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/logger"
 )
+
+func TestRendezvousStreamIsolation(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	_ = listener.SetDeadline(deadline)
+	svc, err := NewService(&ServiceConfig{PortTargets: map[int][]string{80: {listener.Addr().String()}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.cancel()
+	sm := svc.streamManager
+	defer sm.CloseAll()
+	begin := func(c *mockCircuit) net.Conn {
+		t.Helper()
+		if err := sm.HandleRelayBegin(c.id, 1, []byte(":80\x00"), c); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_ = conn.SetDeadline(deadline)
+		return conn
+	}
+	a, b := newMockCircuit(17), newMockCircuit(29)
+	left, right := begin(a), begin(b)
+	if sm.GetActiveStreamCount() != 2 {
+		t.Fatal("相同编号覆盖了其他会合电路")
+	}
+	if sm.HandleRelayData(1, []byte("x")) == nil || sm.HandleRelayEnd(1) == nil {
+		t.Fatal("旧接口误选了同号流")
+	}
+	if err := sm.HandleRelayBegin(a.id, 1, []byte(":80\x00"), a); err == nil {
+		t.Fatal("同一电路允许覆盖已打开的流")
+	}
+	send := func(c *mockCircuit, conn net.Conn, msg string) {
+		t.Helper()
+		if err := sm.HandleCircuitData(c.id, 1, []byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, len(msg))
+		if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != msg {
+			t.Fatal("数据未发往对应电路的后端", err)
+		}
+	}
+	send(a, left, "left")
+	send(b, right, "right")
+	sm.CloseCircuit(a.id)
+	if _, err := left.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatal("电路关闭后后端仍保持连接", err)
+	}
+	if sm.GetActiveStreamCount() != 1 || sm.HandleCircuitData(a.id, 1, []byte("x")) == nil {
+		t.Fatal("已结束电路的同号流仍可访问")
+	}
+	send(b, right, "alive")
+	if err := right.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for sm.GetActiveStreamCount() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("后端退出后未清理会合流")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	end := b.getSentCell(1)
+	if end == nil || end.Command != cell.RelayEnd || end.StreamID != 1 || len(end.Data) != 1 || end.Data[0] != cell.EndReasonDone {
+		t.Fatal("后端关闭未向对应电路返回正常结束信元")
+	}
+}
 
 // mockCircuit implements CircuitInterface for testing
 type mockCircuit struct {
@@ -373,11 +448,12 @@ func TestServiceStreamManager_HandleRelayEnd(t *testing.T) {
 
 	// Add a mock stream directly
 	mockStream := &ServiceStream{
+		manager:   streamManager,
 		StreamID:  1,
 		CircuitID: 1,
 		logger:    log,
 	}
-	streamManager.streams[1] = mockStream
+	streamManager.streams[serviceStreamKey{1, 1}] = mockStream
 
 	// Handle RELAY_END
 	err := streamManager.HandleRelayEnd(1)
@@ -478,7 +554,7 @@ func TestServiceStreamManager_CloseAll(t *testing.T) {
 	// Add multiple mock streams
 	for i := uint16(1); i <= 5; i++ {
 		ctx, cancel := context.WithCancel(context.Background())
-		streamManager.streams[i] = &ServiceStream{
+		streamManager.streams[serviceStreamKey{1, i}] = &ServiceStream{
 			StreamID:  i,
 			CircuitID: 1,
 			logger:    log,
