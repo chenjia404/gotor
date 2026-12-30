@@ -103,15 +103,15 @@ func (c *Client) checkHTTPTunnelTarget(host string, port uint16) (string, uint16
 }
 
 func (c *Client) rewriteAndCheckTarget(host string, port uint16) (string, uint16, error) {
-	mapped := socks.ApplyAddressMap(mapAddressToMap(c.config.MapAddress), net.JoinHostPort(host, strconv.Itoa(int(port))))
-	if mapped != "" {
-		if h, p, err := net.SplitHostPort(mapped); err == nil {
-			host = h
-			if n, e := strconv.Atoi(p); e == nil && n > 0 && n <= 65535 {
-				port = uint16(n)
-			}
-		}
+	host, p, err := c.addresses.Rewrite(host, strconv.Itoa(int(port)))
+	if err != nil {
+		return "", 0, err
 	}
+	n, err := strconv.ParseUint(p, 10, 16)
+	if err != nil || n == 0 {
+		return "", 0, fmt.Errorf("映射后的端口无效")
+	}
+	port = uint16(n)
 	destIP := net.ParseIP(host)
 	if c.config.TestSocks && destIP != nil {
 		c.logger.Info("TestSocks: destination is an IP literal", "host", host)

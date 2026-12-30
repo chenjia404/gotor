@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/opd-ai/go-tor/pkg/addrmap"
 	"github.com/opd-ai/go-tor/pkg/autoconfig"
 )
 
@@ -313,8 +314,8 @@ func DefaultConfig() *Config {
 		ClientPreferIPv6ORPort:           false,
 		UseDefaultFallbackDirs:           true,
 		ConnectionPadding:                "auto",
-		VirtualAddrNetworkIPv4:           "127.192.0.0/10",
-		VirtualAddrNetworkIPv6:           "[FE80::]/10",
+		VirtualAddrNetworkIPv4:           addrmap.DefaultIPv4,
+		VirtualAddrNetworkIPv6:           addrmap.DefaultIPv6,
 		AutomapHostsSuffixes:             []string{".onion", ".exit"},
 		CircuitBuildTimeout:              60 * time.Second,
 		MaxCircuitDirtiness:              10 * time.Minute,
@@ -449,6 +450,9 @@ func DefaultConfig() *Config {
 
 // Validate checks if the configuration is valid
 func (c *Config) Validate() error {
+	if _, _, err := addrmap.Networks(c.VirtualAddrNetworkIPv4, c.VirtualAddrNetworkIPv6); err != nil {
+		return err
+	}
 	if c.SocksPort < 0 || c.SocksPort > 65535 {
 		return fmt.Errorf("invalid SocksPort: %d", c.SocksPort)
 	}

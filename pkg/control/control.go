@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opd-ai/go-tor/pkg/addrmap"
 	"github.com/opd-ai/go-tor/pkg/config"
 	"github.com/opd-ai/go-tor/pkg/logger"
 )
@@ -36,6 +37,7 @@ type Server struct {
 	cookieBytes  []byte
 	requireAuth  bool // CLI：无认证方式时拒绝空 AUTHENTICATE
 	torProtocol  bool // 旧库入口保留主动问候及末行直接返回值的行为。
+	addresses    *addrmap.Table
 
 	// Connection management
 	conns   map[net.Conn]*connection
@@ -157,8 +159,10 @@ func NewServerWithAuth(address string, clientGetter ClientInfoGetter, auth AuthO
 		log = logger.NewDefault()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	addresses, _ := addrmap.New("", "", nil)
 	return &Server{
 		address:      address,
+		addresses:    addresses,
 		logger:       log.Component("control"),
 		clientGetter: clientGetter,
 		password:     auth.Password,
@@ -474,7 +478,14 @@ func (s *Server) handleSignal(conn *connection, args []string) {
 	}
 }
 
-// handleMapAddress 最小 MAPADDRESS（control-spec §3.8）：回显请求以兼容探测。
+// SetAddressMap 在启动前接入客户端的共享地址表。
+func (s *Server) SetAddressMap(table *addrmap.Table) {
+	if table != nil {
+		s.addresses = table
+	}
+}
+
+// handleMapAddress 每项独立处理，允许成功和失败出现在同一个回复中。
 func (s *Server) handleMapAddress(conn *connection, args []string) {
 	if !conn.isAuthenticated() {
 		conn.writeReply(514, "Authentication required")
@@ -484,15 +495,30 @@ func (s *Server) handleMapAddress(conn *connection, args []string) {
 		conn.writeReply(512, "Syntax error: MAPADDRESS requires arguments")
 		return
 	}
-	// 多行 250-... / 250 OK
+	lines := make([]string, 0, len(args))
+	var events []*AddrMapEvent
 	for i, a := range args {
-		if i == len(args)-1 {
-			conn.writeReply(250, a)
-		} else {
-			fmt.Fprintf(conn.writer, "250-%s\r\n", a)
+		from, to, _ := strings.Cut(a, "=")
+		from, to, err := s.addresses.SetControl(from, to)
+		code, msg := 250, from+"="+to
+		switch err {
+		case addrmap.ErrInvalid:
+			code, msg = 512, "syntax error in command argument"
+		case nil:
+			events = append(events, &AddrMapEvent{Address: from, NewAddress: to, Expiry: "NEVER"})
+		default:
+			code, msg = 451, "resource exhausted"
 		}
+		sep := "-"
+		if i == len(args)-1 {
+			sep = " "
+		}
+		lines = append(lines, fmt.Sprintf("%d%s%s", code, sep, msg))
 	}
-	_ = conn.writer.Flush()
+	conn.writeDataReply(lines)
+	for _, event := range events {
+		s.dispatcher.Dispatch(event)
+	}
 }
 
 // handleAuthenticate handles AUTHENTICATE command
@@ -680,6 +706,10 @@ func plusDataReply(key, value string) []string {
 
 // lookupGetInfo 分辨 250 / 551（键认识但没有值）/ 552（未知键）。
 func (s *Server) lookupGetInfo(key string, stats StatsProvider) (string, int, string) {
+	switch key {
+	case "address-mappings/all", "address-mappings/control", "address-mappings/config", "address-mappings/cache":
+		return s.addresses.List(strings.TrimPrefix(key, "address-mappings/")), 250, ""
+	}
 	if key == "circuit-status" {
 		if src, ok := s.clientGetter.(CircuitStatusSource); ok {
 			return src.GetCircuitStatus(), 250, ""
@@ -803,6 +833,10 @@ func (s *Server) getInfoValue(key string, stats StatsProvider) (string, bool) {
 func (s *Server) getInfoNames() string {
 	keys := []string{
 		"version",
+		"address-mappings/all",
+		"address-mappings/control",
+		"address-mappings/config",
+		"address-mappings/cache",
 		"traffic/read",
 		"traffic/written",
 		"status/circuit-established",

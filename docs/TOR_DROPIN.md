@@ -46,6 +46,12 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 直接使用 Go 控制库时，`control.NewTorServer` 采用上述格式。原有 `NewServer*` 构造函数保留旧的问候行和应答格式。已通过本机 TCP 上的 bine 控制器测试 SAFECOOKIE、HASHEDPASSWORD 和连续查询。
 
+### 地址映射
+
+认证后发送 `MAPADDRESS alias.test=target.test` 即可改变后续 SOCKS 和 HTTP CONNECT 的目标。发送 `MAPADDRESS alias.test=alias.test` 删除。可用 `0.0.0.0`、`::0` 和 `.` 请求分配 IPv4、IPv6 或以 `.virtual` 结尾的主机名。控制连接断开后映射继续有效，进程退出后清空。
+
+通过 `GETINFO address-mappings/control` 查询控制器设置的映射，另有 `config`、`cache` 和 `all` 分类。仅支持精确主机映射，忽略大小写，最多查找 16 次。循环、未分配的虚拟地址和已经删除的虚拟地址在本地拒绝。映射后的实际目标仍需通过 SafeSocks 和内网策略检查。
+
 ## 已识别并尽量生效的 torrc 键
 
 | 键 | 行为 |
@@ -62,7 +68,8 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 | CookieAuthentication / CookieAuthFile | `control_auth_cookie` 0600 |
 | HashedControlPassword | RFC2440 S2K |
 | ClientUseIPv4 / ClientUseIPv6 / ClientPreferIPv6ORPort | 解析入库 |
-| MapAddress / AutomapHosts* / VirtualAddrNetwork* | 解析；MapAddress 接到 SOCKS 与 HTTPTunnel（主机名大小写不敏感） |
+| MapAddress / VirtualAddrNetworkIPv4 / VirtualAddrNetworkIPv6 | 静态地址与控制口共享，虚拟网段前缀长度上限分别为 16 和 104 |
+| AutomapHostsOnResolve / AutomapHostsSuffixes | 仅解析 |
 | ClientOnionAuthDir | 加载 `*.auth_private` |
 | SafeSocks / TestSocks / ClientRejectInternalAddresses | SOCKS 与 HTTPTunnel 拒绝 IP 字面量 / 记录 / 拒绝内网 |
 | CircuitPadding / ReducedCircuitPadding / ConnectionPadding | 解析并接到已有 padding 开关 |

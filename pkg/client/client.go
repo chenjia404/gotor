@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opd-ai/go-tor/pkg/addrmap"
 	"github.com/opd-ai/go-tor/pkg/autoconfig"
 	"github.com/opd-ai/go-tor/pkg/circuit"
 	"github.com/opd-ai/go-tor/pkg/config"
@@ -63,6 +64,7 @@ type Client struct {
 	directory     *directory.Client
 	circuitMgr    *circuit.Manager
 	socksServer   *socks.Server
+	addresses     *addrmap.Table
 	controlServer *control.Server
 	metricsServer *httpmetrics.Server
 	healthMonitor *health.Monitor
@@ -109,6 +111,11 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 	}
 	if log == nil {
 		log = logger.NewDefault()
+	}
+
+	addresses, err := addrmap.New(cfg.VirtualAddrNetworkIPv4, cfg.VirtualAddrNetworkIPv6, mapAddressToMap(cfg.MapAddress))
+	if err != nil {
+		return nil, err
 	}
 
 	// Ensure data directory exists with proper permissions
@@ -181,7 +188,7 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 		SafeSocks:           cfg.SafeSocks,
 		TestSocks:           cfg.TestSocks,
 		RejectInternal:      cfg.ClientRejectInternalAddresses,
-		AddressMap:          mapAddressToMap(cfg.MapAddress),
+		Mappings:            addresses,
 	}
 	if cfg.SocksUnixPath != "" {
 		socksAddr = cfg.SocksUnixPath
@@ -212,6 +219,7 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 		circuitMgr:         circuitMgr,
 		circuitRateLimiter: circuitRateLimiter,
 		socksServer:        socksServer,
+		addresses:          addresses,
 		guardManager:       guardMgr,
 		vanguards:          vset,
 		metrics:            metrics.New(),
@@ -247,6 +255,7 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 		auth.CookieAuthFile = filepath.Join(cfg.DataDirectory, "control_auth_cookie")
 	}
 	client.controlServer = control.NewTorServer(controlAddr, &clientStatsAdapter{client: client}, auth, log)
+	client.controlServer.SetAddressMap(addresses)
 	if cfg.ControlSocket != "" && cfg.ControlPort <= 0 {
 		client.controlServer.SetNetwork("unix")
 	}

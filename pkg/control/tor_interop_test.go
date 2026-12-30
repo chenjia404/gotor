@@ -1,6 +1,8 @@
 package control
 
 import (
+	"bufio"
+	"bytes"
 	"net"
 	"net/textproto"
 	"path/filepath"
@@ -10,6 +12,24 @@ import (
 	bine "github.com/cretz/bine/control"
 	"github.com/opd-ai/go-tor/pkg/config"
 )
+
+func TestMapAddressMixedReply(t *testing.T) {
+	srv := NewTorServer("", &mockClientGetter{}, AuthOptions{}, nil)
+	defer srv.Stop()
+	var buf bytes.Buffer
+	c := &connection{writer: bufio.NewWriter(&buf)}
+	srv.handleMapAddress(c, []string{"hidden.test=x.test"})
+	if buf.String() != "514 Authentication required\r\n" || srv.addresses.List("all") != "" {
+		t.Fatal(buf.String())
+	}
+	buf.Reset()
+	c.authenticated = true
+	srv.handleMapAddress(c, []string{"bad=@@@", "a.test=b.test", "missing"})
+	const want = "512-syntax error in command argument\r\n250-a.test=b.test\r\n512 syntax error in command argument\r\n"
+	if buf.String() != want || srv.addresses.List("control") != "a.test b.test NEVER" {
+		t.Fatal(buf.String())
+	}
+}
 
 // 使用独立控制器读取真实 TCP 应答，避免测试端和服务端共享错误的分帧假设。
 func connectBine(t *testing.T, srv *Server) *bine.Conn {

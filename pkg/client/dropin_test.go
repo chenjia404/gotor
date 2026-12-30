@@ -60,7 +60,14 @@ func TestMapAddressToMapLowercases(t *testing.T) {
 }
 
 func TestRewriteAndCheckTarget(t *testing.T) {
-	c := &Client{config: config.DefaultCLIConfig(), logger: logger.NewDefault()}
+	cfg := config.DefaultCLIConfig()
+	cfg.DataDirectory = t.TempDir()
+	cfg.MapAddress = []config.MapAddressEntry{{From: "Foo.Example", To: "bar.example"}}
+	c, err := New(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
 	c.config.SafeSocks = true
 	if _, _, err := c.rewriteAndCheckTarget("1.2.3.4", 443); err == nil {
 		t.Fatal("SafeSocks 应拒绝 IP 字面量")
@@ -74,7 +81,6 @@ func TestRewriteAndCheckTarget(t *testing.T) {
 		t.Fatal("应拒绝内网")
 	}
 	c.config.ClientRejectInternalAddresses = false
-	c.config.MapAddress = []config.MapAddressEntry{{From: "Foo.Example", To: "bar.example"}}
 	if h, _, err := c.rewriteAndCheckTarget("FOO.EXAMPLE", 80); err != nil || h != "bar.example" {
 		t.Fatalf("MapAddress 大小写 %s %v", h, err)
 	}

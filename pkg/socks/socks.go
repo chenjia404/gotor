@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opd-ai/go-tor/pkg/addrmap"
 	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/circuit"
 	"github.com/opd-ai/go-tor/pkg/directory"
@@ -104,6 +105,8 @@ type Config struct {
 	RejectInternal bool
 	// AddressMap 是 MapAddress 主机名映射（小写 key）。
 	AddressMap map[string]string
+	// Mappings 与控制口共享，设置时优先于旧的静态 AddressMap。
+	Mappings *addrmap.Table
 
 	// Stream isolation enforcement (ROADMAP Phase 2.2)
 	// IsolationMode controls how isolation violations are handled.
@@ -683,7 +686,19 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 
 	// CONNECT command handling
 	targetAddr := request.targetAddr
-	if s.config != nil && len(s.config.AddressMap) > 0 {
+	if s.config != nil && s.config.Mappings != nil {
+		h, p, err := net.SplitHostPort(targetAddr)
+		if err != nil {
+			s.trySendReply(conn, replyAddressNotSupported, nil)
+			return
+		}
+		h, p, err = s.config.Mappings.Rewrite(h, p)
+		if err != nil {
+			s.trySendReply(conn, replyHostUnreachable, nil)
+			return
+		}
+		targetAddr = net.JoinHostPort(h, p)
+	} else if s.config != nil && len(s.config.AddressMap) > 0 {
 		if mapped := applyAddressMap(s.config.AddressMap, targetAddr); mapped != "" {
 			targetAddr = mapped
 		}
