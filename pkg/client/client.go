@@ -414,7 +414,7 @@ func (c *Client) startServices(ctx context.Context) error {
 			MinCircuits:     c.config.CircuitPoolMinSize,
 			MaxCircuits:     c.config.CircuitPoolMaxSize,
 			PrebuildEnabled: true,
-			RebuildInterval: 30 * time.Second,
+			RebuildInterval: c.circuitCheckPeriod(),
 		}
 		c.circuitPool = pool.NewCircuitPoolWithContext(ctx, poolCfg, c.circuitBuilderFunc(), c.logger)
 
@@ -953,9 +953,17 @@ func (c *Client) tryLinkConflux(ctx context.Context, builder *circuit.Builder, f
 	return nil
 }
 
-// maintainCircuits maintains the circuit pool
+// 预建与常规巡检使用同一配置。旧版库调用者未指定周期时使用默认值。
+func (c *Client) circuitCheckPeriod() time.Duration {
+	if c.config.NewCircuitPeriod > 0 {
+		return max(time.Second, c.config.NewCircuitPeriod)
+	}
+	return 30 * time.Second
+}
+
+// maintainCircuits 定期检查当前电路并按需补建。
 func (c *Client) maintainCircuits(ctx context.Context) {
-	ticker := time.NewTicker(60 * time.Second)
+	ticker := time.NewTicker(c.circuitCheckPeriod())
 	defer ticker.Stop()
 
 	for {
@@ -1017,10 +1025,9 @@ func (c *Client) checkAndRebuildCircuits(ctx context.Context) {
 		const minCircuitCount = 2
 		if len(c.circuits) < minCircuitCount {
 			c.logger.Info("Circuit pool low, rebuilding", "current", len(c.circuits), "min", minCircuitCount)
-			// Unlock before building (buildCircuitForPool needs to acquire lock)
-			c.circuitsMu.Unlock()
-
+			// 在锁内确定缺口，建路时释放锁，避免和其他建路任务并发读取切片头。
 			needed := minCircuitCount - len(c.circuits)
+			c.circuitsMu.Unlock()
 			for i := 0; i < needed; i++ {
 				if _, err := c.buildCircuitForPool(ctx); err != nil {
 					c.logger.Warn("Failed to rebuild circuit", "error", err)

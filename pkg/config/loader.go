@@ -1108,50 +1108,51 @@ func parseHiddenServicePort(value string) (virtualPort int, target string, err e
 	return vp, target, nil
 }
 
-// parseDuration parses a duration string with support for common time units.
-// Supports: seconds (s), minutes (m), hours (h), days (d)
-// Examples: "60s", "5m", "2h", "1d"
+// ParseInterval 解析控制协议和 torrc 中以秒计的时间间隔。允许小数单位，截去不足一秒的部分。
+func ParseInterval(value string) (time.Duration, error) {
+	s := strings.TrimSpace(value)
+	i := 0
+	for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.') {
+		i++
+	}
+	n, err := strconv.ParseFloat(s[:i], 64)
+	if err != nil {
+		return 0, fmt.Errorf("时间间隔缺少有效数字")
+	}
+	switch strings.ToLower(strings.TrimSpace(s[i:])) {
+	case "", "sec", "second", "seconds":
+	case "min", "minute", "minutes":
+		n *= 60
+	case "hour", "hours":
+		n *= 3600
+	case "day", "days":
+		n *= 86400
+	case "week", "weeks":
+		n *= 604800
+	default:
+		return 0, fmt.Errorf("无法识别时间单位")
+	}
+	if n > 2147483647 {
+		return 0, fmt.Errorf("时间间隔超出范围")
+	}
+	return time.Duration(n) * time.Second, nil
+}
+
+// 配置文件额外兼容旧版的 Go 时长和单字母单位。
 func parseDuration(s string) (time.Duration, error) {
 	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, fmt.Errorf("empty duration string")
-	}
-
-	// Try parsing as Go duration first
-	if d, err := time.ParseDuration(s); err == nil {
+	if d, err := time.ParseDuration(s); err == nil && d >= 0 {
 		return d, nil
 	}
-
-	// Check if it ends with a known suffix
-	if len(s) < 2 {
-		return 0, fmt.Errorf("invalid duration format: %s", s)
-	}
-
-	suffix := s[len(s)-1:]
-	valueStr := s[:len(s)-1]
-
-	value, err := strconv.ParseInt(valueStr, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid duration value: %s", s)
-	}
-
-	switch suffix {
-	case "s", "S":
-		return time.Duration(value) * time.Second, nil
-	case "m", "M":
-		return time.Duration(value) * time.Minute, nil
-	case "h", "H":
-		return time.Duration(value) * time.Hour, nil
-	case "d", "D":
-		return time.Duration(value) * 24 * time.Hour, nil
-	default:
-		// Try parsing as seconds without suffix
-		val, err := strconv.ParseInt(s, 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("invalid duration format: %s", s)
+	if len(s) > 1 {
+		unit := map[byte]string{'s': "seconds", 'S': "seconds", 'm': "minutes", 'M': "minutes", 'h': "hours", 'H': "hours", 'd': "days", 'D': "days"}
+		if suffix := unit[s[len(s)-1]]; suffix != "" {
+			if d, err := ParseInterval(strings.TrimSpace(s[:len(s)-1]) + " " + suffix); err == nil {
+				return d, nil
+			}
 		}
-		return time.Duration(val) * time.Second, nil
 	}
+	return ParseInterval(s)
 }
 
 // parseBridges parses all bridge address strings into BridgeInfo structures
@@ -1189,39 +1190,9 @@ func parseDoSEnabled(s string) (int, error) {
 	}
 }
 
-// parseDoSInterval 接受 C Tor INTERVAL：整数秒、Go duration、或 "3600 seconds" / "1 hour"。
+// 防护间隔和其他时间配置共用相同的单位及范围检查。
 func parseDoSInterval(s string) (time.Duration, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, fmt.Errorf("empty interval")
-	}
-	if n, err := strconv.Atoi(s); err == nil {
-		if n < 0 {
-			return 0, fmt.Errorf("negative interval")
-		}
-		return time.Duration(n) * time.Second, nil
-	}
-	if d, err := parseDuration(s); err == nil {
-		return d, nil
-	}
-	parts := strings.Fields(strings.ToLower(s))
-	if len(parts) == 2 {
-		n, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil || n < 0 {
-			return 0, fmt.Errorf("invalid interval: %s", s)
-		}
-		switch parts[1] {
-		case "s", "sec", "second", "seconds":
-			return time.Duration(n) * time.Second, nil
-		case "m", "min", "minute", "minutes":
-			return time.Duration(n) * time.Minute, nil
-		case "h", "hour", "hours":
-			return time.Duration(n) * time.Hour, nil
-		case "d", "day", "days":
-			return time.Duration(n) * 24 * time.Hour, nil
-		}
-	}
-	return 0, fmt.Errorf("invalid interval: %s", s)
+	return parseDuration(s)
 }
 
 func parseBool(s string) bool {

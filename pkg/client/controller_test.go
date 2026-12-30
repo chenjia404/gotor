@@ -38,6 +38,21 @@ func offlineController(t *testing.T, url string, bridges bool) (*Client, *bine.C
 	return c, conn
 }
 
+func TestCircuitCheckPeriod(t *testing.T) {
+	cfg := config.DefaultCLIConfig()
+	if err := config.LoadFromReader(strings.NewReader("NewCircuitPeriod 5\nMaxCircuitDirtiness 2.5 minutes\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{config: cfg}
+	if c.circuitCheckPeriod() != 5*time.Second || cfg.MaxCircuitDirtiness != 150*time.Second {
+		t.Fatal("未使用 torrc 中的电路时间设置")
+	}
+	cfg.NewCircuitPeriod = 0
+	if c.circuitCheckPeriod() != 30*time.Second {
+		t.Fatal("空设置未使用默认周期")
+	}
+}
+
 func TestControllerNetworkCycles(t *testing.T) {
 	var round atomic.Int32
 	requests := [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
