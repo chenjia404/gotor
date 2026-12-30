@@ -144,6 +144,21 @@ func testControllerDiscovery(t *testing.T, exe string) {
 		!strings.Contains(info[2].Val, "PROGRESS=0 TAG=starting") || info[3].Val != "0" {
 		t.Fatalf("离线控制状态不匹配 %v %v", info, err)
 	}
+	const unknown = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	info, err = proc.Control.GetInfo("ns/all", "md/all", "ns/id/"+unknown, "ns/name/Unknown")
+	if err != nil || len(info) != 4 {
+		t.Fatalf("离线目录查询失败 %v", err)
+	}
+	for _, item := range info {
+		if item.Val != "" {
+			t.Fatal("全新离线目录应为空")
+		}
+	}
+	for key, code := range map[string]string{"md/id/" + unknown: "552", "md/name/Unknown": "552", "dir/status-vote/current/consensus-microdesc": "551"} {
+		if _, err := proc.Control.GetInfo(key); err == nil || !strings.HasPrefix(err.Error(), code) {
+			t.Fatalf("缺失目录文档 %s 应答有误 %v", key, err)
+		}
+	}
 	for _, cmd := range []string{"TAKEOWNERSHIP", "DROPOWNERSHIP", "DROPOWNERSHIP"} {
 		if _, err := proc.Control.SendRequest("%s", cmd); err != nil {
 			t.Fatal(err)

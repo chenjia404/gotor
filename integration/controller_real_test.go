@@ -4,6 +4,9 @@ package integration
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -81,6 +84,53 @@ func TestRealControlledClient(t *testing.T) {
 		t.Fatalf("Tor Project 未确认经 Tor 访问，HTTP 状态码 %d", resp.StatusCode)
 	}
 	t.Log("Tor Project 已确认 IsTor=true")
+	checkControlDocuments(t, instance)
+}
+
+// 对照已验签共识、全部状态和单条查询，检查多行传输后微描述符摘要仍匹配。
+func checkControlDocuments(t *testing.T, instance *tor.Tor) {
+	t.Helper()
+	reply, err := instance.Control.GetInfo("ns/all", "md/all", "dir/status-vote/current/consensus-microdesc")
+	if err != nil || len(reply) != 3 {
+		t.Fatalf("批量目录查询失败 %v", err)
+	}
+	statuses := strings.TrimSpace(reply[0].Val)
+	docs := strings.TrimSpace(reply[1].Val)
+	consensus := strings.TrimSpace(reply[2].Val)
+	if !strings.HasPrefix(statuses, "r ") || !strings.Contains(consensus, statuses) ||
+		!strings.HasPrefix(consensus, "network-status-version 3 microdesc") || !strings.Contains(consensus, "\ndirectory-signature ") {
+		t.Fatal("控制口返回的目录状态与共识不符")
+	}
+	if !strings.HasPrefix(docs, "onion-key\n") {
+		t.Fatal("未返回建路使用的微描述符")
+	}
+	doc, _, _ := strings.Cut(docs, "\nonion-key\n")
+	digest := sha256.Sum256([]byte(doc + "\n"))
+	needle := "\nm " + base64.RawStdEncoding.EncodeToString(digest[:])
+	before, _, ok := strings.Cut(statuses, needle)
+	if !ok {
+		t.Fatal("微描述符摘要不在共识中")
+	}
+	start := strings.LastIndex("\n"+before, "\nr ")
+	if start < 0 {
+		t.Fatal("缺少中继身份行")
+	}
+	line, _, _ := strings.Cut(before[start:], "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 3 {
+		t.Fatal("中继身份行不完整")
+	}
+	raw, err := directory.DecodeRSAIdentity(fields[2])
+	if err != nil {
+		t.Fatal("中继身份无效")
+	}
+	id := hex.EncodeToString(raw)
+	single, err := instance.Control.GetInfo("ns/id/"+id, "md/id/"+id)
+	if err != nil || len(single) != 2 || !strings.HasPrefix(strings.TrimSpace(single[0].Val), line+"\n") ||
+		!strings.Contains(single[0].Val, needle) || strings.TrimSpace(single[1].Val) != doc {
+		t.Fatal("按身份查询与批量查询不一致")
+	}
+	t.Logf("已核对 %d 条中继状态中的一份微描述符及其摘要", strings.Count(statuses, "\nr ")+1)
 }
 
 // 在进程退出后验证可重用的启动状态，避免同时读取正在被替换的文件。

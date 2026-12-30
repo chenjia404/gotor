@@ -2,10 +2,36 @@ package control
 
 import (
 	"bufio"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestInfoDocumentFraming(t *testing.T) {
+	server, client := net.Pipe()
+	defer client.Close()
+	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	c := &connection{conn: server, writer: bufio.NewWriterSize(server, 32)}
+	// 混合换行、点开头和空行必须在缓冲区边界处保持控制协议语义。
+	keys := []string{"ns/all", "md/all", "ns/all"}
+	values := map[string]string{"ns/all": "r entry\r\n.\n\n.extension\ns Running\n", "md/all": ""}
+	go func() {
+		defer server.Close()
+		c.writeInfo(keys, values, true)
+	}()
+	got, err := io.ReadAll(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const doc = "250+ns/all=\r\nr entry\r\n..\r\n\r\n..extension\r\ns Running\r\n.\r\n"
+	if string(got) != doc+"250-md/all=\r\n"+doc+"250 OK\r\n" {
+		t.Fatalf("多行应答编码不符 %q", got)
+	}
+}
 
 func TestLongName(t *testing.T) {
 	fp := "AABBCCDDEEFF00112233445566778899AABBCCDD"

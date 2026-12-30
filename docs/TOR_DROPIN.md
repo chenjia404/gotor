@@ -37,7 +37,7 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 `pkg/pt/obfs4` 支持独立的 obfs4proxy 和 Lyrebird。客户端按 [Tor 的逐连接参数规范](https://spec.torproject.org/pt-spec/per-connection-args.html) 通过 SOCKS 传递参数，仅读取回环地址上的插件端口。直接使用 `pkg/pt` 时可用 `TransportConfig.Method` 指定方法。若插件提供多个方法且未指定方法，拨号会报错。使用完客户端后需调用 `Close` 释放子进程。
 
-设置 `GOTOR_TEST_LYREBIRD` 为可信的本机 Lyrebird 可执行文件绝对路径，运行 `go test -count=1 -v ./pkg/pt/obfs4 -run TestLyrebirdLoopback`。测试使用临时状态目录和本机回环端口，核对两个插件进程间的双向数据。未设置该变量时跳过此项。此测试只覆盖插件库，二进制的 `UseBridges`、`Bridge` 和 `ClientTransportPlugin` 仍仅解析配置，不能依靠这些选项限制实际出站路径。
+设置 `GOTOR_TEST_LYREBIRD` 为可信的本机 Lyrebird 可执行文件绝对路径，运行 `go test -count=1 -v ./pkg/pt/obfs4 -run TestLyrebirdLoopback`。测试使用临时状态目录和本机回环端口，核对两个插件进程间的双向数据。未设置该变量时跳过此项。此测试只覆盖插件库。客户端设置 `UseBridges 1` 时拒绝启用网络，单独配置 `Bridge` 和 `ClientTransportPlugin` 不会启用网桥。
 
 ### 库 API 与二进制默认不同
 
@@ -47,6 +47,16 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 要开控制口请显式写 `ControlPort 9051`（或 `ControlSocket`）。只要控制口会监听，gotor 会**默认启用 CookieAuthentication** 并写入 `DataDirectory/control_auth_cookie`（0600）；可与 `HashedControlPassword` 并存。CLI 路径**不接受**无认证的空 `AUTHENTICATE`。
 
 ### 控制器接入
+
+目录查询按 [Tor 控制协议](https://spec.torproject.org/control-spec/commands.html) 提供以下 `GETINFO` 键，查询本身不触发下载。
+
+| 查询 | 数据来源 |
+|------|----------|
+| `dir/status-vote/current/consensus-microdesc` | 已验签的微描述符共识，缺失时返回 551 |
+| `ns/all`、`ns/id/<指纹>`、`ns/name/<昵称>` | 共识中的中继状态。未找到时返回空值 |
+| `md/all`、`md/id/<指纹>`、`md/name/<昵称>` | 当前共识引用且本地已有、摘要匹配的微描述符。单条缺失返回 552 |
+
+按昵称查找只接受唯一匹配。客户端按需下载建路所需的文档，`md/all` 的数量通常少于 `ns/all`。启用 `AvoidDiskWrites` 时仍可查询内存中的微描述符。
 
 客户端命令行启用控制口后，先接受认证，再异步获取和校验共识。`DisableNetwork 1` 启动时只开放控制口。单独发送 `SETCONF DisableNetwork=0` 绑定 SOCKS 并启动网络，发送 `SETCONF DisableNetwork=1` 取消目录请求、释放代理监听和电路。再次启用时复用控制口和地址映射。其他可写设置需在禁用网络时修改。尚不能通过网桥启动，启用 `UseBridges` 时会拒绝直连。
 

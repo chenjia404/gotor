@@ -167,12 +167,12 @@ func bytesTrimSpace(b []byte) []byte {
 }
 
 func (m *microdescDiskCache) lookup(digest string) []byte {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 	if m == nil {
 		return nil
 	}
-	return append([]byte(nil), m.byDigest[digest]...)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return append([]byte(nil), m.byDigest[strings.TrimRight(digest, "=")]...)
 }
 
 func (m *microdescDiskCache) remember(digest string, body []byte) {
@@ -180,7 +180,7 @@ func (m *microdescDiskCache) remember(digest string, body []byte) {
 	if m.byDigest == nil {
 		m.byDigest = make(map[string][]byte)
 	}
-	m.byDigest[digest] = append([]byte(nil), body...)
+	m.byDigest[strings.TrimRight(digest, "=")] = append([]byte(nil), body...)
 	m.mu.Unlock()
 }
 
@@ -315,7 +315,8 @@ func (c *Client) persistFetchedMicrodescs(relays []*Relay) {
 	md := c.microdescDisk
 	avoid := c.avoidDiskWrites
 	c.mu.RUnlock()
-	if md == nil || avoid {
+	// 禁止写盘时仍可在内存中复用已核对摘要的正文。
+	if md == nil {
 		return
 	}
 	for _, r := range relays {

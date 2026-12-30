@@ -106,6 +106,11 @@ type RouterDocSource interface {
 	LookupDesc(id string) (string, bool)
 }
 
+// DirectoryInfoSource 供客户端读取已验签目录及本地微描述符。
+type DirectoryInfoSource interface {
+	LookupDirectoryInfo(key string) string
+}
+
 // StatsProvider provides statistics information
 type StatsProvider interface {
 	GetActiveCircuits() int
@@ -705,8 +710,12 @@ func (s *Server) handleGetInfo(conn *connection, args []string) {
 	// Get client stats
 	stats := s.clientGetter.GetStats()
 
-	var replies []string
-	for i, key := range args {
+	// 先解析全部键，保证错误应答前没有部分成功数据。相同的大文档只读取一次。
+	values := make(map[string]string, len(args))
+	for _, key := range args {
+		if _, ok := values[key]; ok {
+			continue
+		}
 		value, code, msg := s.lookupGetInfo(key, stats)
 		if code != 250 {
 			conn.writeReply(code, msg)
@@ -718,41 +727,67 @@ func (s *Server) handleGetInfo(conn *connection, args []string) {
 			}
 			value = strconv.Quote(value)
 		}
+		values[key] = value
+	}
+	conn.writeInfo(args, values, s.torProtocol)
+}
+
+// 共识可能有数万行。逐行写入缓冲区，避免为每行同时分配切片和 CRLF 副本。
+func (c *connection) writeInfo(keys []string, values map[string]string, torProtocol bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	defer c.conn.SetWriteDeadline(time.Time{})
+	for i, key := range keys {
+		value := values[key]
 		if strings.Contains(value, "\n") {
-			replies = append(replies, plusDataReply(key, value)...)
+			_, _ = c.writer.WriteString("250+" + key + "=\r\n")
+			for line := range strings.SplitSeq(strings.TrimRight(value, "\r\n"), "\n") {
+				if strings.HasPrefix(line, ".") {
+					_ = c.writer.WriteByte('.')
+				}
+				_, _ = c.writer.WriteString(strings.TrimSuffix(line, "\r"))
+				if _, err := c.writer.WriteString("\r\n"); err != nil {
+					_ = c.conn.Close()
+					return
+				}
+			}
+			_, _ = c.writer.WriteString(".\r\n")
 			continue
 		}
 		prefix := "250-"
-		if !s.torProtocol && i == len(args)-1 {
+		if !torProtocol && i == len(keys)-1 {
 			prefix = "250 "
 		}
-		replies = append(replies, fmt.Sprintf("%s%s=%s", prefix, key, value))
+		_, _ = c.writer.WriteString(prefix + key + "=" + value + "\r\n")
 	}
-
-	if s.torProtocol {
-		replies = append(replies, "250 OK")
+	if torProtocol {
+		_, _ = c.writer.WriteString("250 OK\r\n")
 	}
-	conn.writeDataReply(replies)
-}
-
-// plusDataReply 按 control-spec 把含换行的 GETINFO 值写成 250+ ... .
-func plusDataReply(key, value string) []string {
-	body := strings.ReplaceAll(value, "\r\n", "\n")
-	body = strings.TrimRight(body, "\n")
-	out := []string{fmt.Sprintf("250+%s=", key)}
-	if body != "" {
-		for _, line := range strings.Split(body, "\n") {
-			if strings.HasPrefix(line, ".") {
-				line = "." + line
-			}
-			out = append(out, line)
-		}
+	if err := c.writer.Flush(); err != nil {
+		_ = c.conn.Close()
 	}
-	return append(out, ".")
 }
 
 // lookupGetInfo 分辨 250 / 551（键认识但没有值）/ 552（未知键）。
 func (s *Server) lookupGetInfo(key string, stats StatsProvider) (string, int, string) {
+	const consensusKey = "dir/status-vote/current/consensus-microdesc"
+	if key == "ns/all" || key == "md/all" || key == consensusKey || strings.HasPrefix(key, "ns/name/") ||
+		strings.HasPrefix(key, "md/id/") || strings.HasPrefix(key, "md/name/") {
+		var value string
+		if src, ok := s.clientGetter.(DirectoryInfoSource); ok {
+			value = src.LookupDirectoryInfo(key)
+		}
+		if value == "" {
+			if key == consensusKey {
+				return "", 551, "Could not open cached consensus"
+			}
+			if strings.HasPrefix(key, "md/") && key != "md/all" {
+				return "", 552, fmt.Sprintf("Unrecognized key %q", key)
+			}
+		}
+		return value, 250, ""
+	}
 	switch key {
 	case "address-mappings/all", "address-mappings/control", "address-mappings/config", "address-mappings/cache":
 		return s.addresses.List(strings.TrimPrefix(key, "address-mappings/")), 250, ""
@@ -770,13 +805,13 @@ func (s *Server) lookupGetInfo(key string, stats StatsProvider) (string, int, st
 		return "", 250, ""
 	}
 	if rest, ok := strings.CutPrefix(key, "ns/id/"); ok {
-		if rest == "" {
-			return "", 551, "Not found"
-		}
 		if src, ok := s.clientGetter.(RouterDocSource); ok {
 			if v, found := src.LookupNS(rest); found {
 				return v, 250, ""
 			}
+		}
+		if s.torProtocol {
+			return "", 250, ""
 		}
 		return "", 551, "Not found"
 	}

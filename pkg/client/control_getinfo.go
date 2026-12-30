@@ -25,6 +25,28 @@ func (a *clientStatsAdapter) LookupNS(id string) (string, bool) {
 	return a.client.activeClient().controlNS(id)
 }
 
+func (a *clientStatsAdapter) LookupDirectoryInfo(key string) string {
+	d := a.client.activeClient().directory
+	if d == nil {
+		return ""
+	}
+	switch key {
+	case "dir/status-vote/current/consensus-microdesc":
+		return d.VerifiedMicroConsensus()
+	case "ns/all":
+		return d.RouterStatuses()
+	case "md/all":
+		return d.CachedMicrodescriptors(d.RouterStatuses())
+	}
+	group, rest, _ := strings.Cut(key, "/")
+	kind, value, _ := strings.Cut(rest, "/")
+	status, _ := d.RouterStatus(value, kind == "name")
+	if group == "md" {
+		return d.CachedMicrodescriptors(status)
+	}
+	return status
+}
+
 func (a *clientStatsAdapter) LookupDesc(id string) (string, bool) {
 	// 客户端默认只拉 microdescriptor，没有 server descriptor 缓存。
 	_ = id
@@ -117,6 +139,9 @@ func controlStreamTarget(host string, port uint16) string {
 }
 
 func (c *Client) controlNS(id string) (string, bool) {
+	if c != nil && c.directory != nil && c.directory.VerifiedMicroConsensus() != "" {
+		return c.directory.RouterStatus(id, false)
+	}
 	if c == nil || c.pathSelector == nil {
 		return "", false
 	}
