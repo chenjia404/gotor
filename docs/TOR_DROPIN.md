@@ -52,7 +52,9 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 通过 `GETINFO onions/current` 查询当前连接的服务。关闭连接会清理它们。`Flags=Detach` 创建的服务可由任意已认证控制器通过 `GETINFO onions/detached` 查询。用 `DEL_ONION` 加不含 `.onion` 后缀的服务标识删除。临时服务不会写入服务目录，进程退出后如需使用原地址，请妥善保存返回的密钥。
 
-允许多次指定 `Port`，同一虚拟端口可分配多个后端。支持端口号、IP 与端口、`localhost` 和无空格的绝对 `unix:` 路径。不支持非匿名模式、客户端授权和非零 `MaxStreams`，收到这些选项会报错。
+允许多次指定 `Port`，同一虚拟端口可分配多个后端。支持端口号、IP 与端口、`localhost` 和无空格的绝对 `unix:` 路径。当前临时服务不支持非匿名模式和客户端授权，收到这些选项会报错。
+
+`ADD_ONION` 的 `MaxStreams` 和 torrc 的 `HiddenServiceMaxStreams` 都按每条会合电路分别限制并发流数，范围为 0 到 65535，默认 0 表示不限。不同电路使用相同流编号时，后端连接互相隔离。达到上限后默认忽略新流，指定 `Flags=MaxStreamsCloseCircuit` 或 `HiddenServiceMaxStreamsCloseCircuit 1` 则关闭触发超限的电路。拨号期间占用名额，拨号失败或流结束后释放。
 
 禁用网络时只注册身份。重新启用后，通用电路就绪才开始建立介绍点和发布描述符。注册成功只表示控制器已持有该服务。使用 `GOTOR_TEST_TOR` 指定官方可执行文件，运行 `go test -count=1 ./cmd/gotor -run 'TestGotorControllerLifecycle/EphemeralOnion'` 可离线验证密钥双向导入和连接归属。
 
@@ -127,7 +129,7 @@ DNSPort 127.0.0.1:5353
 | Log / LogLevel | 级别与可选 file |
 | UseBridges / Bridge / ClientTransportPlugin | **仅解析**，无 PT 生产路径 |
 | ExitNodes / EntryNodes / Exclude* / StrictNodes | 解析入库（选路接线持续完善） |
-| HiddenServiceDir / Port / Version / MaxStreams | 启动托管洋葱服务 |
+| HiddenServiceDir / Port / Version / MaxStreams / MaxStreamsCloseCircuit | 启动托管洋葱服务并按电路限制并发流数 |
 | ORPort / Nickname / ContactInfo / Address | 中继身份与宣告地址；`ORPort` 必须 >0 才能当中继 |
 | ExitRelay / ExitPolicy / ReduceExitPolicy / IPv6Exit | **ExitRelay 1 启用出口**；策略顺序匹配，无匹配默认 accept（C Tor）；`DefaultCLIConfig()` 默认 ExitRelay=0 |
 | ExitPolicyRejectPrivate | 默认 1：拒绝 RFC1918/环回/链路本地/CGN/文档网段等 |

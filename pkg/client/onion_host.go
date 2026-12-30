@@ -23,6 +23,7 @@ func (c *Client) configuredOnionServices() []*onion.ServiceConfig {
 				DataDirectory:      osvc.ServiceDir,
 				TorKeyFormat:       true,
 				Ports:              map[int]string{},
+				PortTargets:        map[int][]string{},
 				NumIntroPoints:     3,
 				PoWDefensesEnabled: osvc.PoWDefensesEnabled,
 			}
@@ -30,6 +31,9 @@ func (c *Client) configuredOnionServices() []*onion.ServiceConfig {
 			services = append(services, sc)
 		}
 		sc.Ports[osvc.VirtualPort] = osvc.TargetAddr
+		sc.PortTargets[osvc.VirtualPort] = append(sc.PortTargets[osvc.VirtualPort], osvc.TargetAddr)
+		sc.MaxStreams = osvc.MaxStreams
+		sc.MaxStreamsCloseCircuit = osvc.MaxStreamsCloseCircuit
 		if osvc.PoWDefensesEnabled {
 			sc.PoWDefensesEnabled = true
 		}
@@ -75,8 +79,7 @@ func (c *Client) startConfiguredOnionServices(ctx context.Context) error {
 }
 
 // 由控制口为每个临时服务提供独立的取消信号，删除服务不会关闭整个客户端。
-func (c *Client) hostEphemeralOnion(ctx context.Context, identity *onion.EphemeralIdentity, ports map[int][]string) error {
-	sc := &onion.ServiceConfig{EphemeralIdentity: identity, PortTargets: ports}
+func (c *Client) hostEphemeralOnion(ctx context.Context, sc *onion.ServiceConfig) error {
 	svc, err := c.startOnionService(ctx, sc)
 	if err != nil {
 		if ctx.Err() == nil {

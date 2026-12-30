@@ -237,14 +237,15 @@ type MapAddressEntry struct {
 	To   string
 }
 
-// OnionServiceConfig represents configuration for a single onion service
+// OnionServiceConfig 保存一个洋葱服务的端口映射和目录级设置。
 type OnionServiceConfig struct {
-	ServiceDir         string            // Directory for service keys and state
-	VirtualPort        int               // Virtual port for the onion service
-	TargetAddr         string            // Target address (localhost:port)
-	MaxStreams         int               // Max concurrent streams (default: 0 = unlimited)
-	ClientAuth         map[string]string // Client authorization keys
-	PoWDefensesEnabled bool              // HiddenServicePoWDefensesEnabled（默认关）
+	ServiceDir             string            // 保存服务密钥和状态的目录
+	VirtualPort            int               // 服务的虚拟端口
+	TargetAddr             string            // 本地后端地址
+	MaxStreams             int               // 每条会合电路的并发流数上限，0 表示不限
+	MaxStreamsCloseCircuit bool              // 超出每条会合电路的流数上限时关闭该电路
+	ClientAuth             map[string]string // 客户端授权密钥
+	PoWDefensesEnabled     bool              // HiddenServicePoWDefensesEnabled（默认关）
 }
 
 // ClientTransportConfig represents configuration for a client-side pluggable transport.
@@ -541,6 +542,9 @@ func (c *Config) Validate() error {
 
 	// Validate onion service configs
 	for i, os := range c.OnionServices {
+		if os.MaxStreams < 0 || os.MaxStreams > 65535 {
+			return fmt.Errorf("洋葱服务 %d 的 MaxStreams 超出范围", i)
+		}
 		if os.VirtualPort < 1 || os.VirtualPort > 65535 {
 			return fmt.Errorf("onion service %d: invalid VirtualPort: %d", i, os.VirtualPort)
 		}

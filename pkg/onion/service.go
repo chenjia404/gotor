@@ -101,6 +101,10 @@ type ServiceConfig struct {
 	// PortTargets 允许控制器为同一个虚拟端口提供多个后端。
 	PortTargets map[int][]string
 
+	// 上限按会合电路分别计算，0 表示不限。
+	MaxStreams             int
+	MaxStreamsCloseCircuit bool
+
 	// DescriptorUpload 接收真实目录上传任务的开始和结果，不传递私钥或描述符内容。
 	DescriptorUpload func(action, serviceID, directoryID string)
 
@@ -186,6 +190,9 @@ func NewService(config *ServiceConfig, log *logger.Logger) (*Service, error) {
 		log = logger.NewDefault()
 	}
 
+	if config.MaxStreams < 0 || config.MaxStreams > 65535 {
+		return nil, fmt.Errorf("MaxStreams 必须在 0 到 65535 之间")
+	}
 	// Generate or load identity key
 	var privateKey ed25519.PrivateKey
 	var expandedIdentity *[64]byte

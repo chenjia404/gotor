@@ -124,7 +124,7 @@ func testControllerOnions(t *testing.T, exe string) {
 		t.Fatal("服务删除失败")
 	}
 	check(owner, "", "")
-	svc, err := local.Listen(ctx, &tor.ListenConf{Version3: true, NoWait: true, RemotePorts: []int{80, 443}})
+	svc, err := local.Listen(ctx, &tor.ListenConf{Version3: true, NoWait: true, RemotePorts: []int{80, 443}, MaxStreams: 4, MaxStreamsCloseCircuit: true})
 	if err != nil {
 		t.Fatal("bine Listen 离线注册失败")
 	}

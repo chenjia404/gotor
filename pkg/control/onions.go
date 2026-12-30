@@ -14,7 +14,7 @@ import (
 )
 
 // OnionHost 在一轮网络实例中托管临时服务，直到上下文取消或启动失败。
-type OnionHost func(context.Context, *onion.EphemeralIdentity, map[int][]string) error
+type OnionHost func(context.Context, *onion.ServiceConfig) error
 
 type onionUploadEvent string
 
@@ -41,11 +41,13 @@ func (s *Server) ReportOnionUpload(action, id, dir string) {
 }
 
 type onionRegistration struct {
-	owner    *connection // nil 表示 Detach
-	identity *onion.EphemeralIdentity
-	ports    map[int][]string
-	cancel   context.CancelFunc
-	done     chan struct{}
+	owner        *connection // nil 表示 Detach
+	identity     *onion.EphemeralIdentity
+	ports        map[int][]string
+	maxStreams   int
+	closeCircuit bool
+	cancel       context.CancelFunc
+	done         chan struct{}
 }
 
 // 注册记录属于控制口。网络实例只负责当前一轮的托管，不持有控制连接。
@@ -95,7 +97,8 @@ func (r *onionRegistry) start(entry *onionRegistration) {
 	go func() {
 		defer close(entry.done)
 		for delay := 30 * time.Second; ctx.Err() == nil; delay = min(delay*2, 10*time.Minute) {
-			if err := host(ctx, entry.identity, entry.ports); err == nil || ctx.Err() != nil {
+			cfg := &onion.ServiceConfig{EphemeralIdentity: entry.identity, PortTargets: entry.ports, MaxStreams: entry.maxStreams, MaxStreamsCloseCircuit: entry.closeCircuit}
+			if err := host(ctx, cfg); err == nil || ctx.Err() != nil {
 				return
 			}
 			select {
@@ -221,16 +224,20 @@ func (s *Server) handleAddOnion(conn *connection, args []string) {
 					discard = true
 				case "detach":
 					entry.owner = nil
+				case "maxstreamsclosecircuit":
+					entry.closeCircuit = true
 				default:
 					conn.writeReply(512, "Invalid or unsupported Flags argument")
 					return
 				}
 			}
 		case "maxstreams":
-			if v != "0" {
-				conn.writeReply(512, "MaxStreams unsupported")
+			n, err := strconv.ParseUint(v, 10, 16)
+			if err != nil {
+				conn.writeReply(512, "Invalid MaxStreams argument")
 				return
 			}
+			entry.maxStreams = int(n)
 		default:
 			conn.writeReply(512, "Unsupported ADD_ONION argument")
 			return

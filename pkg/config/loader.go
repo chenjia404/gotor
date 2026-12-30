@@ -629,8 +629,9 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 		// 多 Port：追加为独立服务条目共享 ServiceDir
 		if st.pendingHS.VirtualPort != 0 {
 			cfg.OnionServices = append(cfg.OnionServices, *st.pendingHS)
-			dir := st.pendingHS.ServiceDir
-			st.pendingHS = &OnionServiceConfig{ServiceDir: dir, PoWDefensesEnabled: st.pendingHS.PoWDefensesEnabled, MaxStreams: st.pendingHS.MaxStreams}
+			// 端口行只改映射，保留目录级别的流限制和工作量证明设置。
+			next := *st.pendingHS
+			st.pendingHS = &next
 		}
 		st.pendingHS.VirtualPort = vp
 		st.pendingHS.TargetAddr = target
@@ -645,10 +646,16 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 			return fmt.Errorf("HiddenServiceMaxStreams without HiddenServiceDir")
 		}
 		n, err := strconv.Atoi(value)
-		if err != nil {
-			return fmt.Errorf("invalid HiddenServiceMaxStreams: %s", value)
+		if err != nil || n < 0 || n > 65535 {
+			return fmt.Errorf("HiddenServiceMaxStreams 必须在 0 到 65535 之间")
 		}
 		st.pendingHS.MaxStreams = n
+
+	case "HiddenServiceMaxStreamsCloseCircuit":
+		if st == nil || st.pendingHS == nil || (value != "0" && value != "1") {
+			return fmt.Errorf("HiddenServiceMaxStreamsCloseCircuit 必须位于服务目录之后且取值为 0 或 1")
+		}
+		st.pendingHS.MaxStreamsCloseCircuit = value == "1"
 
 	case "HiddenServicePoWDefensesEnabled":
 		if st == nil || st.pendingHS == nil {

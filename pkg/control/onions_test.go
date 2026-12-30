@@ -73,7 +73,7 @@ func TestOnionNetworkLifetime(t *testing.T) {
 	if _, err := ctrl.SendRequest("ADD_ONION ED25519-V3:%s Port=80", reserved.PrivateKeyBlob()); err == nil {
 		t.Fatal("未阻止覆盖静态服务")
 	}
-	svc, err := ctrl.AddOnion(&bine.AddOnionRequest{Key: bine.GenKey(bine.KeyAlgoBest), Flags: []string{"Detach", "DiscardPK"}, Ports: bine.KeyVals("80", "", "80", "8080", "443", "[::1]:444")})
+	svc, err := ctrl.AddOnion(&bine.AddOnionRequest{Key: bine.GenKey(bine.KeyAlgoBest), Flags: []string{"Detach", "DiscardPK", "MaxStreamsCloseCircuit"}, MaxStreams: 12, Ports: bine.KeyVals("80", "", "80", "8080", "443", "[::1]:444")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,8 +83,11 @@ func TestOnionNetworkLifetime(t *testing.T) {
 		done  chan struct{}
 	}
 	runs := make(chan running, 2)
-	host := func(ctx context.Context, identity *onion.EphemeralIdentity, ports map[int][]string) error {
-		task := running{identity.ServiceID(), ports, make(chan struct{})}
+	host := func(ctx context.Context, cfg *onion.ServiceConfig) error {
+		if cfg.MaxStreams != 12 || !cfg.MaxStreamsCloseCircuit {
+			t.Error("流限制未传递到托管实例")
+		}
+		task := running{cfg.EphemeralIdentity.ServiceID(), cfg.PortTargets, make(chan struct{})}
 		runs <- task
 		<-ctx.Done()
 		close(task.done)

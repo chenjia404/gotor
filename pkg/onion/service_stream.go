@@ -47,6 +47,8 @@ type serviceStreamKey struct {
 type ServiceStreamManager struct {
 	service *Service
 	streams map[serviceStreamKey]*ServiceStream
+	pending map[serviceStreamKey]context.CancelFunc
+	inUse   map[uint32]int
 	mu      sync.RWMutex
 	logger  *logger.Logger
 	metrics MetricsCollector
@@ -66,6 +68,8 @@ func NewServiceStreamManager(service *Service, log *logger.Logger) *ServiceStrea
 	return &ServiceStreamManager{
 		service: service,
 		streams: make(map[serviceStreamKey]*ServiceStream),
+		pending: make(map[serviceStreamKey]context.CancelFunc),
+		inUse:   make(map[uint32]int),
 		logger:  log.Component("service-stream-manager"),
 		metrics: metrics,
 	}
@@ -86,12 +90,6 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 		return fmt.Errorf("会合电路或流编号无效")
 	}
 	key := serviceStreamKey{circuitID, streamID}
-	sm.mu.RLock()
-	existing := sm.streams[key]
-	sm.mu.RUnlock()
-	if existing != nil {
-		return fmt.Errorf("同一会合电路上的流编号重复")
-	}
 	sm.logger.Info("Received RELAY_BEGIN",
 		"circuit_id", circuitID,
 		"stream_id", streamID,
@@ -144,17 +142,42 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 		"virtual_port", targetPort,
 		"target", targetAddr)
 
-	// Connect to local service backend
-	conn, err := sm.connectToBackend(targetAddr)
+	// 连接后端前预留名额，防止并发拨号超过同一电路的流数上限。
+	sm.mu.Lock()
+	if sm.streams[key] != nil || sm.pending[key] != nil {
+		sm.mu.Unlock()
+		return fmt.Errorf("同一会合电路上的流编号重复")
+	}
+	if limit := sm.service.config.MaxStreams; limit > 0 && sm.inUse[circuitID] >= limit {
+		sm.mu.Unlock()
+		if sm.service.config.MaxStreamsCloseCircuit {
+			sm.CloseCircuit(circuitID)
+			if closer, ok := circuit.(interface{ Close() }); ok {
+				closer.Close()
+			}
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(sm.service.ctx)
+	sm.pending[key] = cancel
+	sm.inUse[circuitID]++
+	sm.mu.Unlock()
+	conn, err := sm.connectToBackend(ctx, targetAddr)
 	if err != nil {
+		sm.mu.Lock()
+		delete(sm.pending, key)
+		sm.releaseSlot(circuitID)
+		sm.mu.Unlock()
+		stopped := ctx.Err() != nil
+		cancel()
+		if stopped {
+			return ctx.Err()
+		}
 		sm.logger.Error("Failed to connect to backend",
 			"target", targetAddr,
 			"error", err)
 		return sm.sendRelayEnd(circuit, circuitID, streamID, cell.EndReasonConnRefused)
 	}
-
-	// Create stream context
-	ctx, cancel := context.WithCancel(sm.service.ctx)
 
 	// Create service stream
 	stream := &ServiceStream{
@@ -173,7 +196,9 @@ func (sm *ServiceStreamManager) HandleRelayBegin(circuitID uint32, streamID uint
 
 	// Register stream
 	sm.mu.Lock()
+	delete(sm.pending, key)
 	if sm.streams[key] != nil || ctx.Err() != nil {
+		sm.releaseSlot(circuitID)
 		sm.mu.Unlock()
 		cancel()
 		_ = conn.Close()
@@ -279,11 +304,21 @@ func (sm *ServiceStreamManager) handleRelayEnd(circuitID *uint32, streamID uint1
 	return stream.Close()
 }
 
+// 调用方持有写锁，登记失败和正常结束都要释放名额。
+func (sm *ServiceStreamManager) releaseSlot(id uint32) {
+	if sm.inUse[id] <= 1 {
+		delete(sm.inUse, id)
+	} else {
+		sm.inUse[id]--
+	}
+}
+
 func (sm *ServiceStreamManager) remove(stream *ServiceStream) {
 	key := serviceStreamKey{stream.CircuitID, stream.StreamID}
 	sm.mu.Lock()
 	if sm.streams[key] == stream {
 		delete(sm.streams, key)
+		sm.releaseSlot(stream.CircuitID)
 	}
 	sm.mu.Unlock()
 	if sm.metrics != nil {
@@ -294,6 +329,11 @@ func (sm *ServiceStreamManager) remove(stream *ServiceStream) {
 // CloseCircuit 在会合电路终止时只释放该电路的连接。
 func (sm *ServiceStreamManager) CloseCircuit(id uint32) {
 	sm.mu.RLock()
+	for key, cancel := range sm.pending {
+		if key.circuit == id {
+			cancel()
+		}
+	}
 	var streams []*ServiceStream
 	for key, stream := range sm.streams {
 		if key.circuit == id {
@@ -307,7 +347,7 @@ func (sm *ServiceStreamManager) CloseCircuit(id uint32) {
 }
 
 // connectToBackend establishes connection to local service
-func (sm *ServiceStreamManager) connectToBackend(targetAddr string) (net.Conn, error) {
+func (sm *ServiceStreamManager) connectToBackend(ctx context.Context, targetAddr string) (net.Conn, error) {
 	// Connect with timeout
 	dialer := &net.Dialer{
 		Timeout: 10 * time.Second,
@@ -317,7 +357,7 @@ func (sm *ServiceStreamManager) connectToBackend(targetAddr string) (net.Conn, e
 	if path, ok := strings.CutPrefix(targetAddr, "unix:"); ok {
 		network, targetAddr = "unix", path
 	}
-	conn, err := dialer.DialContext(sm.service.ctx, network, targetAddr)
+	conn, err := dialer.DialContext(ctx, network, targetAddr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial backend: %w", err)
 	}
@@ -484,9 +524,13 @@ func (sm *ServiceStreamManager) GetActiveStreamCount() int {
 // CloseAll closes all active streams
 func (sm *ServiceStreamManager) CloseAll() {
 	sm.mu.Lock()
+	for _, cancel := range sm.pending {
+		cancel()
+	}
 	streams := make([]*ServiceStream, 0, len(sm.streams))
 	for _, s := range sm.streams {
 		streams = append(streams, s)
+		sm.releaseSlot(s.CircuitID)
 	}
 	sm.streams = make(map[serviceStreamKey]*ServiceStream)
 	sm.mu.Unlock()

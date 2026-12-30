@@ -14,6 +14,108 @@ import (
 	"github.com/opd-ai/go-tor/pkg/logger"
 )
 
+type limitedTestCircuit struct {
+	*mockCircuit
+	closed bool
+}
+
+func (c *limitedTestCircuit) Close() { c.closed = true }
+
+func TestRendezvousStreamLimit(t *testing.T) {
+	for _, closeCircuit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("关闭电路=%t", closeCircuit), func(t *testing.T) {
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			svc, err := NewService(&ServiceConfig{Ports: map[int]string{80: ln.Addr().String()}, MaxStreams: 1, MaxStreamsCloseCircuit: closeCircuit}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.cancel()
+			sm := svc.streamManager
+			defer sm.CloseAll()
+			a := &limitedTestCircuit{mockCircuit: newMockCircuit(1)}
+			b := &limitedTestCircuit{mockCircuit: newMockCircuit(2)}
+			begin := func(c *limitedTestCircuit, id uint16) {
+				t.Helper()
+				if err := sm.HandleRelayBegin(c.id, id, []byte(":80\x00"), c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			begin(a, 1)
+			begin(b, 1)
+			begin(a, 2)
+			if a.sentCount() != 1 || b.sentCount() != 1 || a.closed != closeCircuit || b.closed {
+				t.Fatal("流上限未按电路单独执行")
+			}
+			if closeCircuit {
+				if sm.GetActiveStreamCount() != 1 {
+					t.Fatal("超限电路没有释放后端")
+				}
+			} else {
+				if sm.GetActiveStreamCount() != 2 {
+					t.Fatal("超限请求影响了已有流")
+				}
+				if err := sm.HandleCircuitEnd(a.id, 1); err != nil {
+					t.Fatal(err)
+				}
+				begin(a, 3)
+				if a.sentCount() != 2 || sm.GetActiveStreamCount() != 2 {
+					t.Fatal("流结束后没有释放名额")
+				}
+			}
+		})
+	}
+}
+
+func TestRendezvousStreamLimitConcurrent(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	svc, err := NewService(&ServiceConfig{
+		Ports:      map[int]string{80: ln.Addr().String(), 81: "127.0.0.1:65536"},
+		MaxStreams: 3,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.cancel()
+	sm := svc.streamManager
+	defer sm.CloseAll()
+	c := newMockCircuit(1)
+	if err := sm.HandleRelayBegin(c.id, 51, []byte(":81\x00"), c); err != nil {
+		t.Fatal(err)
+	}
+	if end := c.getSentCell(0); end == nil || end.Command != cell.RelayEnd {
+		t.Fatal("后端拨号失败时未结束流")
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for id := uint16(1); id <= 50; id++ {
+		wg.Go(func() {
+			<-start
+			if err := sm.HandleRelayBegin(c.id, id, []byte(":80\x00"), c); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if sm.GetActiveStreamCount() != 3 || c.sentCount() != 4 {
+		t.Fatal("拨号失败占用了名额，或并发连接突破了限制")
+	}
+	sm.CloseCircuit(c.id)
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if len(sm.inUse) != 0 || len(sm.pending) != 0 || len(sm.streams) != 0 {
+		t.Fatal("关闭电路后仍有流或预留名额")
+	}
+}
+
 func TestRendezvousStreamIsolation(t *testing.T) {
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

@@ -422,7 +422,7 @@ func KnownTorrcOptions() []string {
 		"TransPort", "NATDPort",
 		"ClientTransportPlugin", "ServerTransportPlugin", "ServerTransportListenAddr",
 		"ServerTransportOptions", "TransportProxy",
-		"HiddenServiceDir", "HiddenServicePort", "HiddenServiceVersion", "HiddenServiceMaxStreams",
+		"HiddenServiceDir", "HiddenServicePort", "HiddenServiceVersion", "HiddenServiceMaxStreams", "HiddenServiceMaxStreamsCloseCircuit",
 		"HiddenServicePoWDefensesEnabled",
 		"ORPort", "Nickname", "ContactInfo", "Address", "ExitRelay",
 		"IPv6Exit", "ReduceExitPolicy", "ExitPolicy", "ExitPolicyRejectPrivate",
