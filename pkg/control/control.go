@@ -472,6 +472,8 @@ func (s *Server) handleCommand(conn *connection, line string) {
 		s.handleSetConf(conn, args)
 	case "SETEVENTS":
 		s.handleSetEvents(conn, args)
+	case "USEFEATURE":
+		s.handleUseFeature(conn, args)
 	case "QUIT":
 		conn.writeReply(250, "closing connection")
 		// Handle Close error (AUDIT-013)
@@ -935,6 +937,18 @@ func (s *Server) getInfoValue(key string, stats StatsProvider) (string, bool) {
 	// Help information
 	case "info/names":
 		return s.getInfoNames(), true
+	case "features/names":
+		return strings.Join(controlFeatures, " "), true
+	case "signal/names":
+		return "RELOAD HUP SHUTDOWN HALT TERM INT NEWNYM CLEARDNSCACHE HEARTBEAT", true
+	case "process/pid":
+		return strconv.Itoa(os.Getpid()), true
+	case "process/uid":
+		return strconv.Itoa(os.Geteuid()), true
+	case "process/user":
+		return processUser(), true
+	case "process/descriptor-limit":
+		return descriptorLimit(), true
 	case "events/names":
 		names := make([]string, 0, len(KnownEventTypes()))
 		for _, e := range KnownEventTypes() {
@@ -945,45 +959,6 @@ func (s *Server) getInfoValue(key string, stats StatsProvider) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-// getInfoNames returns a list of all supported GETINFO keys
-func (s *Server) getInfoNames() string {
-	keys := []string{
-		"version",
-		"address-mappings/all",
-		"address-mappings/control",
-		"address-mappings/config",
-		"address-mappings/cache",
-		"traffic/read",
-		"traffic/written",
-		"status/bootstrap-phase",
-		"status/circuit-established",
-		"status/enough-dir-info",
-		"status/circuits",
-		"status/circuit-builds",
-		"status/circuit-build-success",
-		"status/circuit-build-failure",
-		"status/guards/active",
-		"status/guards/confirmed",
-		"status/connection-attempts",
-		"status/uptime",
-		"config-file",
-		"config-text",
-		"net/listeners/socks",
-		"net/listeners/control",
-		"net/listeners/httptunnel",
-		"net/listeners/dns",
-		"net/listeners/or",
-		"net/listeners/dir",
-		"circuit-status",
-		"stream-status",
-		"ns/id/",
-		"desc/id/",
-		"info/names",
-		"events/names",
-	}
-	return strings.Join(keys, " ")
 }
 
 // handleGetConf handles GETCONF command per control-spec.txt §3.1
@@ -1096,6 +1071,10 @@ func (s *Server) handleSetEvents(conn *connection, args []string) {
 	var eventTypes []EventType
 	for _, event := range args {
 		eventUpper := strings.ToUpper(event)
+		// 扩展格式始终启用，旧版订阅参数本身不占用事件名。
+		if eventUpper == "EXTENDED" {
+			continue
+		}
 		et := EventType(eventUpper)
 		if !known[et] {
 			conn.writeReply(552, fmt.Sprintf("Unrecognized event %q", eventUpper))

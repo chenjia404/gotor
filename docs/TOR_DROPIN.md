@@ -62,6 +62,10 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 ### 控制器接入
 
+认证后可通过 `GETINFO info/names` 查询多行键名和说明，通过 `features/names`、`events/names`、`signal/names` 查询可识别的协议特性、事件和信号。兼容 `USEFEATURE VERBOSE_NAMES EXTENDED_EVENTS` 和旧式 `SETEVENTS EXTENDED`，未知特性返回 552。信号列表仅表示能识别该名称，例如 `RELOAD` 目前不会重读 torrc。
+
+`GETINFO process/pid` 返回运行进程的编号。`process/uid`、`process/user` 读取有效用户，Windows 上分别返回 -1 和空值。`process/descriptor-limit` 在 Unix 上读取当前文件描述符软限制，无法查询时返回 -1。
+
 目录查询按 [Tor 控制协议](https://spec.torproject.org/control-spec/commands.html) 提供以下 `GETINFO` 键，查询本身不触发下载。
 
 | 查询 | 数据来源 |

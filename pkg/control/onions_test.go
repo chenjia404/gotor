@@ -21,7 +21,13 @@ func TestOnionUploadEvents(t *testing.T) {
 	if _, _, err := wire.ReadResponse(250); err != nil {
 		t.Fatal(err)
 	}
-	for _, cmd := range []string{"AUTHENTICATE", "SETEVENTS HS_DESC"} {
+	if err := wire.PrintfLine("USEFEATURE VERBOSE_NAMES"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := wire.ReadResponse(514); err != nil {
+		t.Fatal("未认证连接不应启用特性", err)
+	}
+	for _, cmd := range []string{"AUTHENTICATE", "USEFEATURE EXTENDED_EVENTS", "SETEVENTS extended HS_DESC"} {
 		if err := wire.PrintfLine("%s", cmd); err != nil {
 			t.Fatal(err)
 		}

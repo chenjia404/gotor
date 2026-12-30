@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -148,6 +149,32 @@ func testControllerDiscovery(t *testing.T, exe string) {
 		t.Fatalf("离线控制状态不匹配 %v %v", info, err)
 	}
 	const unknown = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, cmd := range []string{"USEFEATURE", "USEFEATURE extended_events VERBOSE_NAMES", "SETEVENTS HS_DESC EXTENDED", "SETEVENTS"} {
+		if _, err := proc.Control.SendRequest("%s", cmd); err != nil {
+			t.Fatalf("协议特性协商失败 %s %v", cmd, err)
+		}
+	}
+	if _, err := proc.Control.SendRequest("USEFEATURE VERBOSE_NAMES UNKNOWN"); err == nil || !strings.HasPrefix(err.Error(), "552") {
+		t.Fatal("未拒绝未知特性")
+	}
+	caps, err := proc.Control.GetInfo("features/names", "signal/names", "process/pid", "process/uid", "process/user", "process/descriptor-limit", "info/names")
+	if err != nil || len(caps) != 7 || caps[0].Val != "VERBOSE_NAMES EXTENDED_EVENTS" || !strings.Contains(caps[1].Val, "NEWNYM") {
+		t.Fatal("控制器能力查询失败", err)
+	}
+	if pid, err := strconv.Atoi(caps[2].Val); err != nil || pid <= 0 || pid == os.Getpid() {
+		t.Fatal("未返回受控进程编号")
+	}
+	if _, err := strconv.Atoi(caps[3].Val); err != nil {
+		t.Fatal("用户编号格式错误")
+	}
+	if limit, err := strconv.ParseInt(caps[5].Val, 10, 64); err != nil || limit < -1 || limit == 0 {
+		t.Fatal("描述符上限格式错误")
+	}
+	for _, key := range []string{"process/pid", "features/names", "onions/current", "onions/detached", "events/names"} {
+		if !strings.Contains("\n"+caps[6].Val, "\n"+key+" ") {
+			t.Fatal("多行信息索引缺少键或说明", key)
+		}
+	}
 	info, err = proc.Control.GetInfo("ns/all", "md/all", "ns/id/"+unknown, "ns/name/Unknown")
 	if err != nil || len(info) != 4 {
 		t.Fatalf("离线目录查询失败 %v", err)
