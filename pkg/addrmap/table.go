@@ -43,6 +43,7 @@ type Table struct {
 	entries   map[string]entry
 	allocated map[allocation]string
 	v4, v6    netip.Prefix
+	suffixes  []string
 }
 
 // Networks 校验 torrc 中的虚拟网段，兼容方括号包裹的 IPv6。
@@ -150,6 +151,9 @@ func (t *Table) SetControl(from, to string) (string, string, error) {
 func (t *Table) allocate(kind, to, source string) (string, error) {
 	key := allocation{kind, to}
 	if addr, ok := t.allocated[key]; ok {
+		if source == "control" {
+			t.entries[addr] = entry{to: to, source: source, virtual: kind}
+		}
 		return addr, nil
 	}
 	if len(t.entries) >= maxEntries {
@@ -191,12 +195,17 @@ func (t *Table) allocate(kind, to, source string) (string, error) {
 func (t *Table) Rewrite(host, port string) (string, string, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	return t.rewrite(host, port)
+}
+
+func (t *Table) rewrite(host, port string) (string, string, error) {
 	for range 16 {
 		host = canonical(host)
 		e, ok := t.entries[host]
 		if !ok {
 			ip, _ := netip.ParseAddr(host)
-			if t.v4.Contains(ip) || t.v6.Contains(ip) || strings.HasSuffix(host, ".virtual") {
+			// 目前没有指定出口的 .exit 路由，不能将其当作普通域名转交出口。
+			if t.v4.Contains(ip) || t.v6.Contains(ip) || strings.HasSuffix(host, ".virtual") || strings.HasSuffix(host, ".exit") {
 				return "", "", ErrUnmapped
 			}
 			return host, port, nil
@@ -207,6 +216,48 @@ func (t *Table) Rewrite(host, port string) (string, string, error) {
 		}
 	}
 	return "", "", ErrLoop
+}
+
+// EnableAutomap 设置本地自动映射后缀，空列表表示关闭。单个点匹配全部域名。
+func (t *Table) EnableAutomap(suffixes []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.suffixes = nil
+	for _, suffix := range suffixes {
+		if suffix = strings.ToLower(strings.TrimSpace(suffix)); suffix != "" {
+			t.suffixes = append(t.suffixes, suffix)
+		}
+	}
+}
+
+// Resolve 返回本地答案或仍需经电路解析的名称。分配和查表在同一把锁内完成。
+func (t *Table) Resolve(name string, ipv6 bool) (string, net.IP, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	host, _, err := t.rewrite(name, "")
+	if err != nil {
+		return "", nil, err
+	}
+	if !validHost(host) {
+		return "", nil, ErrInvalid
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return host, ip, nil
+	}
+	for _, suffix := range t.suffixes {
+		if suffix == "." || strings.HasSuffix(host, suffix) {
+			kind := "0.0.0.0"
+			if ipv6 {
+				kind = "::"
+			}
+			addr, err := t.allocate(kind, host, "cache")
+			return host, net.ParseIP(addr), err
+		}
+	}
+	if strings.HasSuffix(host, ".onion") {
+		return "", nil, ErrUnmapped
+	}
+	return host, nil, nil
 }
 
 // List 按来源生成稳定排序的 GETINFO 地址记录。

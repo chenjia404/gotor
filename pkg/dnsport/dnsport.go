@@ -15,16 +15,29 @@ import (
 // ResolveFunc 经电路解析主机名。禁止调用 net.Resolver / 本机 DNS。
 type ResolveFunc func(ctx context.Context, name string) (addrs []net.IP, ttl uint32, err error)
 
+// FamilyResolveFunc 区分 A 和 AAAA，避免为每次查询同时分配两种虚拟地址。
+type FamilyResolveFunc func(ctx context.Context, name string, ipv6 bool) (addrs []net.IP, ttl uint32, err error)
+
 // Server 是 UDP DNS 监听。
 type Server struct {
 	address string
-	resolve ResolveFunc
+	resolve FamilyResolveFunc
 	logger  *logger.Logger
 	pc      net.PacketConn
 	mu      sync.Mutex
 }
 
 func New(addr string, resolve ResolveFunc, log *logger.Logger) *Server {
+	if resolve == nil {
+		return NewWithFamily(addr, nil, log)
+	}
+	return NewWithFamily(addr, func(ctx context.Context, name string, _ bool) ([]net.IP, uint32, error) {
+		return resolve(ctx, name)
+	}, log)
+}
+
+// NewWithFamily 创建按查询类型解析的 DNSPort。
+func NewWithFamily(addr string, resolve FamilyResolveFunc, log *logger.Logger) *Server {
 	if log == nil {
 		log = logger.NewDefault()
 	}
@@ -76,7 +89,7 @@ func (s *Server) handle(ctx context.Context, pc net.PacketConn, addr net.Addr, p
 	}
 	var answers []dnsRR
 	if qtype == 1 || qtype == 28 { // A / AAAA
-		ips, ttl, err := s.resolve(ctx, name)
+		ips, ttl, err := s.resolve(ctx, name, qtype == 28)
 		if err == nil {
 			for _, ip := range ips {
 				if qtype == 1 && ip.To4() != nil {

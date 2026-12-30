@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/textproto"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	bine "github.com/cretz/bine/control"
 	"github.com/opd-ai/go-tor/pkg/config"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // 真实启动本机监听器，禁用外部网络。通过应答码区分目标被策略拒绝和建路失败。
@@ -22,6 +24,14 @@ func localMappingClient(t *testing.T, cfg *config.Config) (*Client, *bine.Conn) 
 	cfg.CacheDirectory = cfg.DataDirectory
 	cfg.DisableNetwork = true
 	cfg.ClientRejectInternalAddresses = true
+	if cfg.DNSPort != 0 {
+		pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.DNSPort = pc.LocalAddr().(*net.UDPAddr).Port
+		_ = pc.Close()
+	}
 	var listeners []net.Listener
 	for _, port := range []*int{&cfg.ControlPort, &cfg.SocksPort, &cfg.HTTPTunnelPort} {
 		l, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -47,6 +57,97 @@ func localMappingClient(t *testing.T, cfg *config.Config) (*Client, *bine.Conn) 
 		t.Fatal(err)
 	}
 	return c, conn
+}
+
+func lookupVirtualIP(t *testing.T, c *Client, host string, qtype dnsmessage.Type) netip.Addr {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for c.dnsServer.LocalAddr() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("DNSPort 未启动")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	conn, err := net.Dial("udp", c.dnsServer.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	q := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 123, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(host + "."), Type: qtype, Class: dnsmessage.ClassINET}},
+	}
+	wire, err := q.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(wire); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2048)
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer dnsmessage.Message
+	if err := answer.Unpack(buf[:n]); err != nil {
+		t.Fatal(err)
+	}
+	if answer.ID != q.ID || !answer.Response || answer.RCode != dnsmessage.RCodeSuccess || len(answer.Answers) != 1 || answer.Answers[0].Header.Type != qtype || answer.Answers[0].Header.TTL != 0 {
+		t.Fatalf("DNS 应答异常 %+v", answer)
+	}
+	switch a := answer.Answers[0].Body.(type) {
+	case *dnsmessage.AResource:
+		return netip.AddrFrom4(a.A)
+	case *dnsmessage.AAAAResource:
+		return netip.AddrFrom16(a.AAAA)
+	default:
+		t.Fatalf("意外的应答类型 %T", a)
+	}
+	return netip.Addr{}
+}
+
+func TestAutomapAcrossDNSAndSOCKS(t *testing.T) {
+	cfg := config.DefaultCLIConfig()
+	if err := config.LoadFromReader(strings.NewReader("DNSPort 5353\nAutomapHostsOnResolve 1\nAutomapHostsSuffixes .onion,.test\nVirtualAddrNetworkIPv4 10.192.0.0/10\nVirtualAddrNetworkIPv6 [fc00::]/7\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	c, ctrl := localMappingClient(t, cfg)
+	const host = "service.onion"
+	v4 := lookupVirtualIP(t, c, host, dnsmessage.TypeA)
+	v6 := lookupVirtualIP(t, c, host, dnsmessage.TypeAAAA)
+	if !netip.MustParsePrefix("10.192.0.0/10").Contains(v4) || !netip.MustParsePrefix("fc00::/7").Contains(v6) {
+		t.Fatal(v4, v6)
+	}
+	reply, err := io.ReadAll(socksMappingRequest(t, cfg.SocksPort, 0xf0, "SERVICE.ONION."))
+	if err != nil || len(reply) != 10 || reply[1] != 0 || reply[3] != 1 || net.IP(reply[4:8]).String() != v4.String() || reply[8] != 0 || reply[9] != 0 {
+		t.Fatalf("RESOLVE 应答 %x %v", reply, err)
+	}
+	for _, ip := range []netip.Addr{v4, v6} {
+		ptr, err := io.ReadAll(socksMappingRequest(t, cfg.SocksPort, 0xf1, ip.String()))
+		if err != nil || len(ptr) != len(host)+7 || ptr[1] != 0 || ptr[3] != 3 || int(ptr[4]) != len(host) || string(ptr[5:len(ptr)-2]) != host {
+			t.Fatalf("RESOLVE_PTR 应答 %x %v", ptr, err)
+		}
+		if h, p, err := c.checkHTTPTunnelTarget(ip.String(), 443); err != nil || h != host || p != 443 {
+			t.Fatal(h, p, err)
+		}
+	}
+	values, err := ctrl.GetInfo("address-mappings/cache")
+	if err != nil || len(values) != 1 || strings.Count(values[0].Val, " "+host+" NEVER") != 2 {
+		t.Fatalf("自动映射记录 %v %v", values, err)
+	}
+}
+
+func TestAutomapDisabled(t *testing.T) {
+	cfg := config.DefaultCLIConfig()
+	c, _ := localMappingClient(t, cfg)
+	reply, err := io.ReadAll(socksMappingRequest(t, cfg.SocksPort, 0xf0, "service.onion"))
+	if err != nil || len(reply) != 10 || reply[1] != 4 || c.addresses.List("all") != "" {
+		t.Fatalf("关闭自动映射时应拒绝洋葱查询 %x %v", reply, err)
+	}
 }
 
 func localProxyConn(t *testing.T, port int) net.Conn {

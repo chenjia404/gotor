@@ -117,6 +117,9 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.AutomapHostsOnResolve {
+		addresses.EnableAutomap(cfg.AutomapHostsSuffixes)
+	}
 
 	// Ensure data directory exists with proper permissions
 	if err := autoconfig.EnsureDataDir(cfg.DataDirectory); err != nil {
@@ -189,6 +192,9 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 		TestSocks:           cfg.TestSocks,
 		RejectInternal:      cfg.ClientRejectInternalAddresses,
 		Mappings:            addresses,
+		EnableDNSResolution: true,
+		DNSTimeout:          socks.DefaultConfig().DNSTimeout,
+		TorDNSReply:         true,
 	}
 	if cfg.SocksUnixPath != "" {
 		socksAddr = cfg.SocksUnixPath
@@ -1505,6 +1511,14 @@ func (p *clientConfigProvider) GetConfigValue(key string) (string, bool) {
 		return fmt.Sprintf("%d", cfg.HTTPTunnelPort), true
 	case "DNSPort":
 		return fmt.Sprintf("%d", cfg.DNSPort), true
+	case "AutomapHostsOnResolve":
+		return boolStr(cfg.AutomapHostsOnResolve), true
+	case "AutomapHostsSuffixes":
+		return strings.Join(cfg.AutomapHostsSuffixes, ","), true
+	case "VirtualAddrNetworkIPv4":
+		return cfg.VirtualAddrNetworkIPv4, true
+	case "VirtualAddrNetworkIPv6":
+		return cfg.VirtualAddrNetworkIPv6, true
 	case "DisableNetwork":
 		return boolStr(cfg.DisableNetwork), true
 	case "ClientOnly":
@@ -2019,6 +2033,7 @@ func (p *clientConfigProvider) SetConfigValue(key, value string) error {
 	// Settings that require restart
 	case "SocksPort", "ControlPort", "HTTPTunnelPort", "DNSPort", "DisableNetwork", "ClientOnly", "ORPort", "DirPort", "Nickname", "ExitRelay", "ContactInfo", "Address", "PublishServerDescriptor", "AssumeReachable", "DirCache", "IPv6Exit", "ReduceExitPolicy", "BandwidthRate", "BandwidthBurst", "RelayBandwidthRate", "RelayBandwidthBurst", "ExitPolicy", "ExitPolicyRejectPrivate", "ExitPolicyRejectLocalInterfaces", "MyFamily", "FamilyID", "DataDirectory", "NumEntryGuards",
 		"UseEntryGuards", "UseBridges", "MetricsPort", "EnableMetrics",
+		"AutomapHostsOnResolve", "AutomapHostsSuffixes", "VirtualAddrNetworkIPv4", "VirtualAddrNetworkIPv6",
 		"ConnLimit", "EnableConnectionPooling", "ConnectionPoolMaxIdle",
 		"ConnectionPoolMaxLife", "EnableCircuitPrebuilding", "CircuitPoolMinSize",
 		"CircuitPoolMaxSize", "EnableBufferPooling", "IsolationLevel",

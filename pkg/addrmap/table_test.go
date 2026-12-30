@@ -89,3 +89,27 @@ func TestConcurrentAllocation(t *testing.T) {
 		t.Fatal(tab.List("all"))
 	}
 }
+
+func TestResolveSuffixAndControl(t *testing.T) {
+	tab, _ := New("", "", map[string]string{"alias.test": "real.example"})
+	tab.EnableAutomap([]string{".EXAMPLE"})
+	if h, ip, err := tab.Resolve("plain.test", false); err != nil || ip != nil || h != "plain.test" {
+		t.Fatal(h, ip, err)
+	}
+	_, ip, err := tab.Resolve("alias.test", false)
+	if err != nil || ip.To4() == nil {
+		t.Fatal(ip, err)
+	}
+	if key, _, err := tab.SetControl("0.0.0.0", "real.example"); err != nil || key != ip.String() || tab.List("cache") != "" {
+		t.Fatal(key, err)
+	}
+	tab.EnableAutomap([]string{"."})
+	if _, ip, err := tab.Resolve("plain.test", true); err != nil || ip == nil || ip.To4() != nil {
+		t.Fatal(ip, err)
+	}
+	for _, bad := range []string{"invalid@host", "x.exit", "missing.virtual", "127.192.0.0"} {
+		if _, _, err := tab.Resolve(bad, false); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}

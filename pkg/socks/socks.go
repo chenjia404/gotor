@@ -87,6 +87,8 @@ type Config struct {
 	EnableDNSResolution bool
 	// DNSTimeout specifies the timeout for DNS resolution operations
 	DNSTimeout time.Duration
+	// TorDNSReply 使用标准 SOCKS5 两字节端口，关闭时兼容旧库的四字节 TTL。
+	TorDNSReply bool
 
 	// Circuit isolation configuration
 	IsolationLevel      circuit.IsolationLevel // Isolation level to use
@@ -1426,6 +1428,18 @@ func (s *Server) Address() string {
 // handleResolve handles SOCKS5 RESOLVE command (0xF0)
 // Resolves a hostname to IP address(es) through the Tor network
 func (s *Server) handleResolve(ctx context.Context, conn net.Conn, hostname string) {
+	if s.config.Mappings != nil {
+		name, ip, err := s.config.Mappings.Resolve(hostname, false)
+		if err != nil {
+			s.trySendDNSReply(conn, replyHostUnreachable, nil, 0)
+			return
+		}
+		if ip != nil {
+			s.trySendDNSReply(conn, replySuccess, []net.IP{ip}, 0)
+			return
+		}
+		hostname = name
+	}
 	s.logger.Info("DNS RESOLVE request", "hostname", hostname)
 
 	// Set timeout for DNS resolution
@@ -1501,6 +1515,17 @@ func (s *Server) handleResolvePTR(ctx context.Context, conn net.Conn, ipAddr str
 		s.trySendDNSReply(conn, replyAddressNotSupported, nil, 0)
 		return
 	}
+	if s.config.Mappings != nil {
+		host, _, err := s.config.Mappings.Rewrite(ipAddr, "")
+		if err != nil {
+			s.trySendDNSReply(conn, replyHostUnreachable, nil, 0)
+			return
+		}
+		if ip = net.ParseIP(host); ip == nil {
+			s.trySendDNSReplyHostname(conn, replySuccess, host, 0)
+			return
+		}
+	}
 
 	// Get or create a circuit for the resolution
 	s.mu.Lock()
@@ -1561,12 +1586,7 @@ func (s *Server) handleResolvePTR(ctx context.Context, conn net.Conn, ipAddr str
 	s.trySendDNSReplyHostname(conn, replySuccess, result.Hostname, result.TTL)
 }
 
-// sendDNSReply sends a DNS resolution reply (for RESOLVE/RESOLVE_PTR)
-// Format: [version][status][reserved][address_type][address][ttl]
-//
-// Note: Currently returns only the first address from the addresses slice.
-// The Tor SOCKS5 extension for DNS does not have a standard way to return
-// multiple addresses. Applications should make multiple RESOLVE requests if needed.
+// trySendDNSReply 只返回首个地址，符合 Tor SOCKS5 的单地址应答格式。
 func (s *Server) trySendDNSReply(conn net.Conn, status byte, addresses []net.IP, ttl uint32) {
 	if err := s.sendDNSReply(conn, status, addresses, ttl); err != nil {
 		s.logger.Debug("SOCKS DNS reply not sent", "error", err)
@@ -1584,7 +1604,7 @@ func (s *Server) sendDNSReply(conn net.Conn, status byte, addresses []net.IP, tt
 		// Error response - no address
 		response[3] = addrIPv4
 		response = append(response, 0, 0, 0, 0) // Null IPv4
-		response = append(response, 0, 0, 0, 0) // TTL = 0
+		ttl = 0
 	} else {
 		// Success response with first address
 		// (Multiple addresses would require extensions)
@@ -1594,20 +1614,22 @@ func (s *Server) sendDNSReply(conn net.Conn, status byte, addresses []net.IP, tt
 			response = append(response, ip4...)
 		} else {
 			response[3] = addrIPv6
-			response = append(response, ip...)
+			response = append(response, ip.To16()...)
 		}
-		// Add TTL (4 bytes, big endian) from the DNS response
-		ttlBytes := make([]byte, 4)
-		binary.BigEndian.PutUint32(ttlBytes, ttl)
-		response = append(response, ttlBytes...)
 	}
 
-	_, err := conn.Write(response)
+	_, err := conn.Write(s.finishDNSReply(response, ttl))
 	return err
 }
 
-// sendDNSReplyHostname sends a DNS PTR (reverse) resolution reply with hostname
-// Format: [version][status][reserved][address_type=0x03][hostname_length][hostname][ttl]
+func (s *Server) finishDNSReply(response []byte, ttl uint32) []byte {
+	if s.config != nil && s.config.TorDNSReply {
+		return append(response, 0, 0)
+	}
+	return binary.BigEndian.AppendUint32(response, ttl)
+}
+
+// trySendDNSReplyHostname 使用域名地址类型返回反向查询结果。
 func (s *Server) trySendDNSReplyHostname(conn net.Conn, status byte, hostname string, ttl uint32) {
 	if err := s.sendDNSReplyHostname(conn, status, hostname, ttl); err != nil {
 		s.logger.Debug("SOCKS reverse DNS reply not sent", "error", err)
@@ -1624,8 +1646,8 @@ func (s *Server) sendDNSReplyHostname(conn net.Conn, status byte, hostname strin
 
 	if status != replySuccess || hostname == "" {
 		// Error response - empty hostname
-		response = append(response, 0)          // Length = 0
-		response = append(response, 0, 0, 0, 0) // TTL = 0
+		response = append(response, 0) // Length = 0
+		ttl = 0
 	} else {
 		// Success response with hostname
 		hostnameBytes := []byte(hostname)
@@ -1637,9 +1659,8 @@ func (s *Server) sendDNSReplyHostname(conn net.Conn, status byte, hostname strin
 				"length", len(hostnameBytes))
 			// Send error response
 			response[1] = replyGeneralFailure
-			response = append(response, 0)          // Length = 0
-			response = append(response, 0, 0, 0, 0) // TTL = 0
-			if _, writeErr := conn.Write(response); writeErr != nil {
+			response = append(response, 0) // Length = 0
+			if _, writeErr := conn.Write(s.finishDNSReply(response, 0)); writeErr != nil {
 				return fmt.Errorf("hostname length %d exceeds 255 byte limit: write error: %w", len(hostnameBytes), writeErr)
 			}
 			return fmt.Errorf("hostname length %d exceeds 255 byte limit", len(hostnameBytes))
@@ -1647,14 +1668,9 @@ func (s *Server) sendDNSReplyHostname(conn net.Conn, status byte, hostname strin
 
 		response = append(response, security.ByteLen(len(hostnameBytes)))
 		response = append(response, hostnameBytes...)
-
-		// Add TTL (4 bytes, big endian) from the DNS response
-		ttlBytes := make([]byte, 4)
-		binary.BigEndian.PutUint32(ttlBytes, ttl)
-		response = append(response, ttlBytes...)
 	}
 
-	_, err := conn.Write(response)
+	_, err := conn.Write(s.finishDNSReply(response, ttl))
 	return err
 }
 

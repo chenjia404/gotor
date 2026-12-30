@@ -9,6 +9,22 @@ import (
 	"testing"
 )
 
+func TestAutomapConfigRoundTrip(t *testing.T) {
+	for _, suffixes := range []string{".onion", ".onion,.test", "."} {
+		cfg := DefaultCLIConfig()
+		cfg.AutomapHostsOnResolve = true
+		cfg.AutomapHostsSuffixes = strings.Split(suffixes, ",")
+		body := DumpConfig(cfg, "short")
+		restored := DefaultCLIConfig()
+		if err := LoadFromReader(strings.NewReader(body), restored); err != nil {
+			t.Fatal(err)
+		}
+		if !restored.AutomapHostsOnResolve || strings.Join(restored.AutomapHostsSuffixes, ",") != suffixes {
+			t.Fatalf("后缀未保留 %q", body)
+		}
+	}
+}
+
 func TestDefaultCLIConfigDoesNotEnableExit(t *testing.T) {
 	cli := DefaultCLIConfig()
 	if cli.ExitRelay {

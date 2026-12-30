@@ -267,10 +267,9 @@ func DumpConfig(cfg *Config, mode string) string {
 	for _, m := range cfg.MapAddress {
 		lines = append(lines, "MapAddress "+m.From+" "+m.To)
 	}
-	for _, s := range cfg.AutomapHostsSuffixes {
-		if mode == "full" || !containsString(defaults.AutomapHostsSuffixes, s) {
-			lines = append(lines, "AutomapHostsSuffixes "+s)
-		}
+	suffixes := strings.Join(cfg.AutomapHostsSuffixes, ",")
+	if mode == "full" || suffixes != strings.Join(defaults.AutomapHostsSuffixes, ",") {
+		lines = append(lines, "AutomapHostsSuffixes "+suffixes)
 	}
 	for _, f := range cfg.FallbackDirs {
 		lines = append(lines, "FallbackDir "+f)
@@ -286,13 +285,4 @@ func DumpConfig(cfg *Config, mode string) string {
 	}
 	sort.Strings(lines)
 	return strings.Join(lines, "\n") + "\n"
-}
-
-func containsString(ss []string, v string) bool {
-	for _, s := range ss {
-		if s == v {
-			return true
-		}
-	}
-	return false
 }

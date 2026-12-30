@@ -60,7 +60,7 @@ func (c *Client) startExtraListeners(ctx context.Context) {
 		}
 		addr := net.JoinHostPort(host, strconv.Itoa(c.config.DNSPort))
 		c.warnIfNonLoopback("DNSPort", host, addr)
-		c.dnsServer = dnsport.New(addr, c.resolveThroughCircuit, c.logger)
+		c.dnsServer = dnsport.NewWithFamily(addr, c.resolveThroughCircuit, c.logger)
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
@@ -135,7 +135,15 @@ func (c *Client) dialThroughCircuit(ctx context.Context, host string, port uint1
 	return c.socksServer.Dial(ctx, host, port)
 }
 
-func (c *Client) resolveThroughCircuit(ctx context.Context, name string) ([]net.IP, uint32, error) {
+func (c *Client) resolveThroughCircuit(ctx context.Context, name string, ipv6 bool) ([]net.IP, uint32, error) {
+	name, ip, err := c.addresses.Resolve(name, ipv6)
+	if err != nil {
+		return nil, 0, err
+	}
+	if ip != nil {
+		// 映射仅在当前进程中有效，不让外部 DNS 缓存跨进程复用。
+		return []net.IP{ip}, 0, nil
+	}
 	circ, release, err := c.acquireCircuit(ctx, name, 53)
 	if err != nil {
 		return nil, 0, err

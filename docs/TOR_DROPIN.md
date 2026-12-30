@@ -52,6 +52,16 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 通过 `GETINFO address-mappings/control` 查询控制器设置的映射，另有 `config`、`cache` 和 `all` 分类。仅支持精确主机映射，忽略大小写，最多查找 16 次。循环、未分配的虚拟地址和已经删除的虚拟地址在本地拒绝。映射后的实际目标仍需通过 SafeSocks 和内网策略检查。
 
+启用 `AutomapHostsOnResolve 1` 后，匹配后缀的域名在本地分配虚拟地址。SOCKS5 RESOLVE 分配 IPv4，DNSPort 的 A 和 AAAA 分别分配 IPv4 和 IPv6。自动分配的地址可经 SOCKS5 RESOLVE_PTR 查询，也可用于 SOCKS 和 HTTP CONNECT。DNS 回复的 TTL 为零，映射保留到显式删除或进程退出。当前不支持 `.exit` 选路，未显式改写的 `.exit` 请求在本地拒绝。
+
+```text
+AutomapHostsOnResolve 1
+AutomapHostsSuffixes .onion
+DNSPort 127.0.0.1:5353
+```
+
+以上配置只影响发送给 gotor 的请求。应用需要将域名解析交给该 DNSPort 或 SOCKS5 RESOLVE，并把后续连接也交给代理。不要直接连接虚拟 IP。
+
 ## 已识别并尽量生效的 torrc 键
 
 | 键 | 行为 |
@@ -64,12 +74,12 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 | ClientOnly | 与 ExitRelay/ORPort 冲突则拒绝 |
 | DisableNetwork | 起监听，不拉共识/不建路 |
 | HTTPTunnelPort | HTTP CONNECT，经电路转发；`unix:` 监听；复用 SafeSocks/RejectInternal/MapAddress；**RELAY_CONNECTED 成功后才 200**；失败 403/502/504；非回环绑定告警。不接受 GET（curl 对 HTTPS 会自动 CONNECT） |
-| DNSPort | UDP DNS，经 RELAY_RESOLVE，禁止本机 DNS；非回环绑定告警 |
+| DNSPort | UDP DNS，优先处理本地映射，其他域名经 RELAY_RESOLVE，禁止本机 DNS，非回环绑定告警 |
 | CookieAuthentication / CookieAuthFile | `control_auth_cookie` 0600 |
 | HashedControlPassword | RFC2440 S2K |
 | ClientUseIPv4 / ClientUseIPv6 / ClientPreferIPv6ORPort | 解析入库 |
 | MapAddress / VirtualAddrNetworkIPv4 / VirtualAddrNetworkIPv6 | 静态地址与控制口共享，虚拟网段前缀长度上限分别为 16 和 104 |
-| AutomapHostsOnResolve / AutomapHostsSuffixes | 仅解析 |
+| AutomapHostsOnResolve / AutomapHostsSuffixes | 默认关闭。后缀以逗号分隔，单个点匹配全部普通域名。修改配置后重启生效 |
 | ClientOnionAuthDir | 加载 `*.auth_private` |
 | SafeSocks / TestSocks / ClientRejectInternalAddresses | SOCKS 与 HTTPTunnel 拒绝 IP 字面量 / 记录 / 拒绝内网 |
 | CircuitPadding / ReducedCircuitPadding / ConnectionPadding | 解析并接到已有 padding 开关 |
