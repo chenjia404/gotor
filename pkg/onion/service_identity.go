@@ -71,6 +71,12 @@ func (sp *ServicePersistence) readOptional(name string) ([]byte, error) {
 	return os.ReadFile(path) // #nosec G304 -- 文件名由本包固定，目录来自 HiddenServiceDir
 }
 
+// PrepareTorIdentity 离线校验已有身份，或在新目录初始化官方格式的身份。
+func (sp *ServicePersistence) PrepareTorIdentity() error {
+	_, err := sp.serviceKeys(true)
+	return err
+}
+
 func (sp *ServicePersistence) serviceKeys(torFormat bool) (*serviceKeys, error) {
 	raw, err := sp.readOptional(identityKeyFile)
 	if err != nil {

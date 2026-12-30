@@ -28,6 +28,65 @@ func TestGotorControllerLifecycle(t *testing.T) {
 			testControllerLifecycle(t, exe, signal)
 		})
 	}
+	t.Run("离线身份", func(t *testing.T) {
+		dir := t.TempDir()
+		conf := "DisableNetwork 1\nDataDirectory data\nSocksPort 0\nControlPort 0\nHiddenServiceDir hs\nHiddenServicePort 80 127.0.0.1:1\nHiddenServicePort 443 127.0.0.1:2\n"
+		if err := os.WriteFile(filepath.Join(dir, "torrc"), []byte(conf), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		command := func(args ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, exe, append([]string{"-f", "torrc"}, args...)...)
+			cmd.Dir = dir
+			return cmd
+		}
+		hsDir := filepath.Join(dir, "hs")
+		if out, err := command("--verify-config").CombinedOutput(); err != nil {
+			t.Fatalf("验证配置失败 %v %s", err, out)
+		}
+		if _, err := os.Stat(hsDir); !os.IsNotExist(err) {
+			t.Fatal("验证配置不应创建洋葱服务目录")
+		}
+		hostname := filepath.Join(hsDir, "hostname")
+		secret := filepath.Join(hsDir, "hs_ed25519_secret_key")
+		func() {
+			run, stop := context.WithCancel(ctx)
+			defer stop()
+			cmd := exec.CommandContext(run, exe, "-f", "torrc")
+			cmd.Dir = dir
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			for {
+				if host, err := os.ReadFile(hostname); err == nil && len(bytes.TrimSpace(host)) == 62 {
+					stop()
+					<-done
+					return
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("未能离线生成地址 %v", err)
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
+		}()
+		key, err := os.ReadFile(secret)
+		if err != nil || len(key) != 96 {
+			t.Fatal("离线创建的服务私钥无效")
+		}
+		if err := os.WriteFile(hostname, []byte("invalid\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := command().CombinedOutput(); err == nil || ctx.Err() != nil || !bytes.Contains(out, []byte("hostname")) {
+			t.Fatalf("地址冲突时应终止启动 %v %s", err, out)
+		}
+		if current, err := os.ReadFile(secret); err != nil || !bytes.Equal(key, current) {
+			t.Fatal("启动失败时原身份被改写")
+		}
+	})
 }
 
 func testControllerLifecycle(t *testing.T, exe, signal string) {

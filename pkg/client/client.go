@@ -333,6 +333,9 @@ func (c *Client) Start(ctx context.Context) error {
 	c.pathSelector = path.NewSelectorWithGuards(c.directory, c.guardManager, c.logger)
 	if c.config.DisableNetwork {
 		c.logger.Info("DisableNetwork: skipping consensus and circuit build")
+		if err := c.prepareOfflineOnionIdentities(); err != nil {
+			return err
+		}
 	} else if err := c.pathSelector.UpdateConsensus(ctx); err != nil {
 		return fmt.Errorf("failed to update consensus: %w", err)
 	}

@@ -118,6 +118,8 @@ DNSPort 127.0.0.1:5353
 
 ### 洋葱服务身份目录
 
+以 `DisableNetwork 1` 启动时，仍会为配置了 `HiddenServicePort` 的目录创建或校验身份，多个端口共享同一目录。可从新目录的 `hostname` 读取地址。离线模式不建立介绍点、不发布描述符。`--verify-config` 只验配置，不创建服务身份。
+
 通过 torrc 新建的服务使用 C Tor v3 的二进制密钥格式，生成 `hs_ed25519_secret_key`、`hs_ed25519_public_key` 和 `hostname`。读取已有目录时会校验密钥头、长度和已有公钥、地址的一致性。无法识别私钥或仅残留公钥、地址、旧状态时，启动会失败并保留原文件。不要同时用两个进程托管同一身份。
 
 旧版 gotor 的十六进制身份和配套 `hs_ntor_secret_key` 继续可读，不自动迁移。Go 库直接调用 `NewService` 时，可设置 `ServiceConfig.TorKeyFormat` 选择新目录格式。旧版 `LoadIdentityKey` 和 `ExportKeys` 需要原始种子，不适用于官方扩展身份。备份时请保护整个目录。
