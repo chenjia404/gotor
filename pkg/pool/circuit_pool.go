@@ -288,13 +288,16 @@ func (p *CircuitPool) ensureMinCircuits() {
 	needed := p.minCircuits - currentCount
 	p.logger.Debug("Prebuilding circuits", "needed", needed, "current", currentCount, "min", p.minCircuits)
 
-	for i := 0; i < needed; i++ {
+	for i := 0; i < needed && p.ctx.Err() == nil; i++ {
 		// Use a timeout context for building
 		ctx, cancel := context.WithTimeout(p.ctx, 30*time.Second)
 		circ, err := p.buildFunc(ctx)
 		cancel()
 
 		if err != nil {
+			if p.ctx.Err() != nil {
+				return
+			}
 			p.logger.Warn("Failed to prebuild circuit", "error", err)
 			continue
 		}

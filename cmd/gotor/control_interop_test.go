@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,9 +139,10 @@ func testControllerDiscovery(t *testing.T, exe string) {
 	if err != nil || len(cfg) != 3 || cfg[0].Val != "auto" || cfg[1].Val != "auto" || cfg[2].Val != "1" {
 		t.Fatalf("控制器配置回读失败 %v %v", cfg, err)
 	}
-	info, err := proc.Control.GetInfo("net/listeners/control")
-	if err != nil || len(info) != 1 || info[0].Val != addr {
-		t.Fatalf("控制监听地址不匹配 %v %v", info, err)
+	info, err := proc.Control.GetInfo("net/listeners/control", "net/listeners/socks", "status/bootstrap-phase", "status/circuit-established")
+	if err != nil || len(info) != 4 || info[0].Val != addr || info[1].Val != "" ||
+		!strings.Contains(info[2].Val, "PROGRESS=0 TAG=starting") || info[3].Val != "0" {
+		t.Fatalf("离线控制状态不匹配 %v %v", info, err)
 	}
 	for _, cmd := range []string{"TAKEOWNERSHIP", "DROPOWNERSHIP", "DROPOWNERSHIP"} {
 		if _, err := proc.Control.SendRequest("%s", cmd); err != nil {
@@ -155,6 +159,17 @@ func testControllerDiscovery(t *testing.T, exe string) {
 
 func testControllerLifecycle(t *testing.T, exe, signal string) {
 	dir := t.TempDir()
+	var round atomic.Int32
+	requests := [2]chan context.Context{make(chan context.Context, 1), make(chan context.Context, 1)}
+	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 同轮可能并发请求多个目录文档，只跟踪首个请求的取消信号。
+		select {
+		case requests[round.Load()] <- r.Context():
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer directory.Close()
 	control, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +181,7 @@ func testControllerLifecycle(t *testing.T, exe, signal string) {
 	}
 	defer socks.Close()
 	cfg := fmt.Sprintf("DisableNetwork 1\nClientOnly 1\nDataDirectory data\nPidFile pid\nControlPort %s\nSocksPort %s\nAutomapHostsOnResolve 1\n", control.Addr(), socks.Addr())
+	cfg += "UseDefaultFallbackDirs 0\nFallbackDir " + directory.URL + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "torrc"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +228,42 @@ func testControllerLifecycle(t *testing.T, exe, signal string) {
 	ctrl := bine.NewConn(textproto.NewConn(dial(control.Addr().String())))
 	if err := ctrl.Authenticate(""); err != nil {
 		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		round.Store(int32(i))
+		if err := ctrl.SetConf(bine.KeyVals("DisableNetwork", "0")...); err != nil {
+			t.Fatal(err)
+		}
+		var request context.Context
+		select {
+		case request = <-requests[i]:
+		case <-time.After(4 * time.Second):
+			t.Fatal("启用网络后未请求本机目录")
+		}
+		info, err := ctrl.GetInfo("status/bootstrap-phase", "net/listeners/socks", "status/circuit-established")
+		if err != nil || len(info) != 3 || !strings.Contains(info[0].Val, "TAG=requesting_status") || info[1].Val != socks.Addr().String() || info[2].Val != "0" {
+			t.Fatalf("请求共识时的控制状态错误 %v %v", info, err)
+		}
+		if i == 1 {
+			break
+		}
+		if err := ctrl.SetConf(bine.KeyVals("DisableNetwork", "1")...); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-request.Done():
+		case <-time.After(4 * time.Second):
+			t.Fatal("禁用网络后未取消目录请求")
+		}
+		check, err := net.Listen("tcp4", socks.Addr().String())
+		if err != nil {
+			t.Fatal("禁用网络后 SOCKS 端口仍被占用", err)
+		}
+		_ = check.Close()
+		info, err = ctrl.GetInfo("status/bootstrap-phase", "net/listeners/socks")
+		if err != nil || len(info) != 2 || !strings.Contains(info[0].Val, "PROGRESS=0") || info[1].Val != "" {
+			t.Fatalf("关闭网络后残留状态 %v %v", info, err)
+		}
 	}
 	conn := dial(socks.Addr().String())
 	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {

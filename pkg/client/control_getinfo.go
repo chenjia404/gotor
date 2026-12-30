@@ -14,15 +14,15 @@ import (
 )
 
 func (a *clientStatsAdapter) GetCircuitStatus() string {
-	return a.client.controlCircuitStatus()
+	return a.client.activeClient().controlCircuitStatus()
 }
 
 func (a *clientStatsAdapter) GetStreamStatus() string {
-	return a.client.controlStreamStatus()
+	return a.client.activeClient().controlStreamStatus()
 }
 
 func (a *clientStatsAdapter) LookupNS(id string) (string, bool) {
-	return a.client.controlNS(id)
+	return a.client.activeClient().controlNS(id)
 }
 
 func (a *clientStatsAdapter) LookupDesc(id string) (string, bool) {

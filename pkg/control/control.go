@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/opd-ai/go-tor/internal/privatefile"
@@ -48,6 +50,7 @@ type Server struct {
 
 	// Event management
 	dispatcher *EventDispatcher
+	bootstrap  atomic.Pointer[StatusClientEvent]
 
 	// Authentication rate limiting (per-IP)
 	authAttempts   map[string]*authRateLimiter
@@ -299,7 +302,7 @@ func (s *Server) Stop() error {
 	// Close all connections (AUDIT-013)
 	s.connsMu.Lock()
 	for conn := range s.conns {
-		if err := conn.Close(); err != nil {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			s.logger.Error("Failed to close control protocol connection", "error", err)
 		}
 	}
@@ -407,6 +410,9 @@ func (s *Server) handleConnection(netConn net.Conn) {
 		}
 
 		s.handleCommand(conn, line)
+		if strings.EqualFold(strings.Fields(line)[0], "QUIT") {
+			return
+		}
 	}
 }
 
@@ -801,6 +807,8 @@ func (s *Server) getInfoValue(key string, stats StatsProvider) (string, bool) {
 		return fmt.Sprintf("%d", stats.GetTrafficRead()), true
 	case "traffic/written":
 		return fmt.Sprintf("%d", stats.GetTrafficWritten()), true
+	case "status/bootstrap-phase":
+		return s.bootstrapStatus(), true
 	case "status/circuit-established":
 		// Check if we have any circuits
 		if stats.GetActiveCircuits() > 0 {
@@ -880,6 +888,7 @@ func (s *Server) getInfoNames() string {
 		"address-mappings/cache",
 		"traffic/read",
 		"traffic/written",
+		"status/bootstrap-phase",
 		"status/circuit-established",
 		"status/enough-dir-info",
 		"status/circuits",
@@ -971,7 +980,15 @@ func (s *Server) handleSetConf(conn *connection, args []string) {
 		return
 	}
 
-	// Parse and set configuration values
+	// 整条命令先检查，避免遇到网络开关时已经应用了前面的配置。
+	if len(args) > 1 {
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "DisableNetwork=") {
+				conn.writeReply(553, "DisableNetwork requires a separate command")
+				return
+			}
+		}
+	}
 	for _, arg := range args {
 		parts := strings.SplitN(arg, "=", 2)
 		if len(parts) != 2 {
@@ -981,6 +998,11 @@ func (s *Server) handleSetConf(conn *connection, args []string) {
 
 		key := strings.TrimSpace(parts[0])
 		value := strings.TrimSpace(parts[1])
+		if key == "DisableNetwork" {
+			if value == "\"0\"" || value == "\"1\"" {
+				value = value[1:2]
+			}
+		}
 
 		if err := configProvider.SetConfigValue(key, value); err != nil {
 			conn.writeReply(553, fmt.Sprintf("Failed to set %s: %v", key, err))

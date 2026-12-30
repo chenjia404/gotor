@@ -59,6 +59,8 @@ func isolationModeFor(cfg *config.Config) string {
 
 // Client represents a Tor client instance
 type Client struct {
+	controller    *networkController
+	owner         *Client // 受控网络实例共用宿主的地址映射和事件订阅
 	config        *config.Config
 	logger        *logger.Logger
 	directory     *directory.Client
@@ -106,6 +108,10 @@ type Client struct {
 
 // New creates a new Tor client
 func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
+	return newClient(cfg, log, nil)
+}
+
+func newClient(cfg *config.Config, log *logger.Logger, owner *Client) (*Client, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("config is required")
 	}
@@ -119,6 +125,9 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 	}
 	if cfg.AutomapHostsOnResolve {
 		addresses.EnableAutomap(cfg.AutomapHostsSuffixes)
+	}
+	if owner != nil {
+		addresses = owner.addresses
 	}
 
 	// Ensure data directory exists with proper permissions
@@ -219,6 +228,7 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 	}
 
 	client := &Client{
+		owner:              owner,
 		config:             cfg,
 		logger:             log.Component("client"),
 		directory:          dirClient,
@@ -267,14 +277,12 @@ func New(cfg *config.Config, log *logger.Logger) (*Client, error) {
 		client.controlServer.SetNetwork("unix")
 	}
 	client.controlServer.SetNewnymHandler(func() {
-		client.handleNewnym()
+		client.activeClient().handleNewnym()
 	})
 	client.controlServer.SetShutdownHandler(func() {
 		_ = client.Stop()
 	})
-	client.socksServer.SetEventPublisher(&controlEventBridge{
-		dispatcher: client.controlServer.GetEventDispatcher(),
-	})
+	client.socksServer.SetEventPublisher(&controlEventBridge{dispatcher: client.eventServer().GetEventDispatcher()})
 
 	// Initialize HTTP metrics server if enabled
 	if cfg.EnableMetrics && cfg.MetricsPort > 0 {
@@ -327,6 +335,19 @@ func (c *Client) Start(ctx context.Context) error {
 		}
 	}
 
+	if c.controller != nil {
+		err = c.controller.start(ctx)
+	} else {
+		err = c.startServices(ctx)
+	}
+	started = err == nil
+	return err
+}
+
+func (c *Client) startServices(ctx context.Context) error {
+	if c.config.UseBridges && !c.config.DisableNetwork {
+		return fmt.Errorf("尚未接通网桥传输，禁止回退为直连")
+	}
 	// Step 1: Fetch network consensus (path selector will do this)
 	c.logger.Info("Initializing path selector...")
 
@@ -337,8 +358,8 @@ func (c *Client) Start(ctx context.Context) error {
 		if err := c.prepareOfflineOnionIdentities(); err != nil {
 			return err
 		}
-	} else if err := c.pathSelector.UpdateConsensus(ctx); err != nil {
-		return fmt.Errorf("failed to update consensus: %w", err)
+	} else if err := c.loadInitialConsensus(ctx); err != nil {
+		return err
 	}
 	if !c.config.DisableNetwork && c.directory != nil && c.directory.NSConsensusCacheEnabled() {
 		if err := c.directory.FetchNSConsensusDocument(ctx); err != nil {
@@ -418,28 +439,21 @@ func (c *Client) Start(ctx context.Context) error {
 		}
 	}
 
-	// 监听失败时，释放已占用的端口、控制文件和后台任务。
-	defer func() {
-		if !started {
-			_ = c.Stop()
-		}
-	}()
-	if c.config.SocksEnabled() {
+	// 受控实例在请求共识前已同步绑定 SOCKS，控制口由宿主持有。
+	if c.owner == nil && c.config.SocksEnabled() {
 		if err := c.socksServer.Start(ctx); err != nil {
+			_ = c.Stop()
 			return fmt.Errorf("启动 SOCKS5 监听失败: %w", err)
 		}
-	} else {
-		c.logger.Info("SocksPort disabled (0 and no unix socket)")
 	}
 
 	// Step 6: Start control protocol server（ControlPort=0 且无 ControlSocket 则不监听）
-	if c.config.ControlEnabled() {
+	if c.owner == nil && c.config.ControlEnabled() {
 		c.logger.Info("Starting control protocol server", "port", c.config.ControlPort, "socket", c.config.ControlSocket)
 		if err := c.controlServer.Start(); err != nil {
+			_ = c.Stop()
 			return fmt.Errorf("failed to start control server: %w", err)
 		}
-	} else {
-		c.logger.Info("ControlPort disabled (0 and no ControlSocket)")
 	}
 
 	c.startExtraListeners(ctx)
@@ -448,6 +462,7 @@ func (c *Client) Start(ctx context.Context) error {
 	if c.metricsServer != nil {
 		c.logger.Info("Starting HTTP metrics server", "port", c.config.MetricsPort, "addr", c.config.MetricsListenAddr)
 		if err := c.metricsServer.Start(); err != nil {
+			_ = c.Stop()
 			return fmt.Errorf("failed to start metrics server: %w", err)
 		}
 	}
@@ -486,7 +501,6 @@ func (c *Client) Start(ctx context.Context) error {
 	}
 
 	c.logger.Info("Tor client started successfully")
-	started = true
 	return nil
 }
 
@@ -560,6 +574,9 @@ func (c *Client) startHeapReclaim(ctx context.Context) {
 func (c *Client) Stop() error {
 	c.shutdownOnce.Do(func() {
 		c.logger.Info("Stopping Tor client...")
+		if c.controller != nil {
+			c.controller.close()
+		}
 		c.hostedMu.Lock()
 		svcs := append([]*onion.Service(nil), c.hostedServices...)
 		c.hostedMu.Unlock()
@@ -596,14 +613,16 @@ func (c *Client) Stop() error {
 		}
 	}
 
-	// Close all circuits
-	c.circuitsMu.Lock()
-	for _, circ := range c.circuits {
-		if err := c.circuitMgr.CloseCircuit(circ.ID); err != nil {
-			c.logger.Warn("Failed to close circuit", "circuit_id", circ.ID, "error", err)
-		}
+	// 池只持有部分电路。统一释放建路中和已交给流的电路，避免逐条重复关闭。
+	if c.circuitMgr != nil && !c.circuitMgr.IsClosed() {
+		_ = c.circuitMgr.Close(context.Background())
 	}
+	c.circuitsMu.Lock()
+	c.circuits = nil
 	c.circuitsMu.Unlock()
+	if c.directory != nil {
+		c.directory.CloseIdleConnections()
+	}
 
 	// Stop SOCKS server
 	// AUDIT-R-009: Use timeout context for shutdown instead of Background
@@ -742,6 +761,9 @@ func (c *Client) buildCircuitForTarget(ctx context.Context, target path.ExitTarg
 	var selectedPath *path.Path
 	var err error
 	for attempt := 1; attempt <= maxCircuitPathAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		pick := target
 		if ipv6Literal(target.IP) && !c.anyRelayAllows(target) {
 			pick = path.ExitTarget{Port: target.Port}
@@ -1073,6 +1095,13 @@ func (c *Client) ReturnCircuit(circ *circuit.Circuit) {
 
 // GetStats returns client statistics
 func (c *Client) GetStats() Stats {
+	if c.controller != nil {
+		return c.controller.stats()
+	}
+	return c.localStats()
+}
+
+func (c *Client) localStats() Stats {
 	c.circuitsMu.RLock()
 	defer c.circuitsMu.RUnlock()
 
@@ -1100,8 +1129,14 @@ func (c *Client) GetStats() Stats {
 			controlPort = a.Port
 		}
 	}
+	open := 0
+	for _, circ := range c.circuits {
+		if circ != nil && circ.GetState() == circuit.StateOpen {
+			open++
+		}
+	}
 	stats := Stats{
-		ActiveCircuits:      len(c.circuits),
+		ActiveCircuits:      open,
 		SocksPort:           socksPort,
 		ControlPort:         controlPort,
 		DataDir:             c.config.DataDirectory,
@@ -1347,8 +1382,8 @@ func (c *Client) httpTunnelListener() string {
 
 // PublishEvent publishes an event to the control protocol
 func (c *Client) PublishEvent(event control.Event) {
-	if c.controlServer != nil {
-		c.controlServer.GetEventDispatcher().Dispatch(event)
+	if srv := c.eventServer(); srv != nil {
+		srv.GetEventDispatcher().Dispatch(event)
 	}
 }
 
@@ -1506,6 +1541,10 @@ type clientConfigProvider struct {
 }
 
 func (p *clientConfigProvider) GetConfigValue(key string) (string, bool) {
+	if ctl := p.client.controller; ctl != nil {
+		ctl.cfgMu.RLock()
+		defer ctl.cfgMu.RUnlock()
+	}
 	cfg := p.client.config
 	if cfg == nil {
 		return "", false
@@ -1540,6 +1579,9 @@ func (p *clientConfigProvider) GetConfigValue(key string) (string, bool) {
 	case "VirtualAddrNetworkIPv6":
 		return cfg.VirtualAddrNetworkIPv6, true
 	case "DisableNetwork":
+		if p.client.controller != nil {
+			return boolStr(p.client.controller.current.Load() == nil), true
+		}
 		return boolStr(cfg.DisableNetwork), true
 	case "ClientOnly":
 		return boolStr(cfg.ClientOnly), true
@@ -1762,6 +1804,24 @@ func (p *clientConfigProvider) GetConfigValue(key string) (string, bool) {
 }
 
 func (p *clientConfigProvider) SetConfigValue(key, value string) error {
+	if ctl := p.client.controller; ctl != nil {
+		if key == "DisableNetwork" {
+			switch value {
+			case "0", "1":
+				return ctl.setDisabled(value == "1")
+			default:
+				return fmt.Errorf("DisableNetwork 必须为 0 或 1")
+			}
+		}
+		// 运行中的实例持有独立配置，不能只改宿主就应答成功。
+		ctl.op.Lock()
+		defer ctl.op.Unlock()
+		if ctl.current.Load() != nil {
+			return fmt.Errorf("请先禁用网络再修改该配置")
+		}
+		ctl.cfgMu.Lock()
+		defer ctl.cfgMu.Unlock()
+	}
 	cfg := p.client.config
 	if cfg == nil {
 		return fmt.Errorf("configuration not available")

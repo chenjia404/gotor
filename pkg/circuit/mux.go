@@ -125,6 +125,9 @@ func (m *CellMux) loop() {
 		}
 		received, err := m.conn.ReceiveCell()
 		if err != nil {
+			if m.isClosed() {
+				return
+			}
 			m.logger.Error("Cell mux receive failed", "error", err)
 			m.Close()
 			return

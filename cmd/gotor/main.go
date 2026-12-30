@@ -220,7 +220,11 @@ func run(ctx context.Context, cfg *config.Config, log *logger.Logger) error {
 
 	torClient.SetControlShutdownHandler(requestShutdown)
 	start := time.Now()
-	if err := torClient.Start(ctx); err != nil {
+	startClient := torClient.Start
+	if relaySrv == nil && cfg.ControlEnabled() {
+		startClient = torClient.StartControlled
+	}
+	if err := startClient(ctx); err != nil {
 		_ = torClient.Stop()
 		return fmt.Errorf("start client: %w", err)
 	}

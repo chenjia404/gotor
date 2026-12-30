@@ -5,6 +5,7 @@ package socks
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -657,7 +658,7 @@ func extractClientIP(remoteAddr string) string {
 // handleConnection handles a SOCKS5 connection
 func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 	defer func() {
-		if err := conn.Close(); err != nil {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			s.logger.Error("Failed to close connection", "function", "handleConnection", "error", err)
 		}
 		s.mu.Lock()
@@ -1428,7 +1429,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Close active connections
 		s.mu.Lock()
 		for conn := range s.activeConns {
-			if err := conn.Close(); err != nil {
+			if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 				s.logger.Error("Failed to close active connection", "function", "Shutdown", "error", err)
 			}
 		}

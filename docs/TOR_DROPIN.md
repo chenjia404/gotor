@@ -48,6 +48,12 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 ### 控制器接入
 
+客户端命令行启用控制口后，先接受认证，再异步获取和校验共识。`DisableNetwork 1` 启动时只开放控制口。单独发送 `SETCONF DisableNetwork=0` 绑定 SOCKS 并启动网络，发送 `SETCONF DisableNetwork=1` 取消目录请求、释放代理监听和电路。再次启用时复用控制口和地址映射。其他可写设置需在禁用网络时修改。尚不能通过网桥启动，启用 `UseBridges` 时会拒绝直连。
+
+`GETINFO status/bootstrap-phase` 和 `SETEVENTS STATUS_CLIENT` 提供启动进度。请求共识期间为 20，取得目录信息后为 75，至少一条通用电路开放后才报告 100。目录暂时不可用时会退避重试。Go 库通过 `StartControlled` 采用该模式，原有 `Start` 保留同步初始化行为。
+
+联网验收可设置环境变量 `TOR_INTEGRATION_TEST=1`，运行 `go test -tags=integration -count=1 -run '^TestRealControlledClient$' ./integration`。测试由 bine 启动独立客户端，自动发现 SOCKS 地址，经该代理访问 Tor Project 并检查 `IsTor`。
+
 支持控制器传入 `--Key Value` 或 `--Key=Value`。配置 `ControlPort auto`、`SocksPort auto` 时由内核在监听时选择端口。`GETCONF` 保留 `auto`，`GETINFO net/listeners/control` 和 `net/listeners/socks` 返回实际监听地址。监听失败会向启动者报告错误。
 
 `ControlPortWriteToFile` 可指向控制器预建的空文件。控制口写入 `PORT=地址:端口`，正常退出时只删除本进程写入且内容未变的记录。支持认证后的 `TAKEOWNERSHIP` 和 `DROPOWNERSHIP`。任一仍持有所有权的连接断开时触发退出，其他连接放弃所有权不会影响它。已认证的长连接不因空闲 30 秒断开。
@@ -84,7 +90,7 @@ DNSPort 127.0.0.1:5353
 | PidFile | 启动写、停止删 |
 | RunAsDaemon | Unix re-exec；Windows 警告 |
 | ClientOnly | 与 ExitRelay/ORPort 冲突则拒绝 |
-| DisableNetwork | 起监听，不拉共识/不建路 |
+| DisableNetwork | 受控客户端仅保留控制口，可动态启停网络。原有库 Start 模式保留本地监听，不拉共识、不建路 |
 | HTTPTunnelPort | HTTP CONNECT，经电路转发；`unix:` 监听；复用 SafeSocks/RejectInternal/MapAddress；**RELAY_CONNECTED 成功后才 200**；失败 403/502/504；非回环绑定告警。不接受 GET（curl 对 HTTPS 会自动 CONNECT） |
 | DNSPort | UDP DNS，优先处理本地映射，其他域名经 RELAY_RESOLVE，禁止本机 DNS，非回环绑定告警 |
 | CookieAuthentication / CookieAuthFile | `control_auth_cookie` 0600 |

@@ -221,6 +221,11 @@ func NewClient(log *logger.Logger) *Client {
 	}
 }
 
+// CloseIdleConnections 在禁用网络时释放目录请求留下的空闲连接。
+func (c *Client) CloseIdleConnections() {
+	c.httpClient.CloseIdleConnections()
+}
+
 // FetchConsensus fetches the network consensus from directory authorities
 // and populates relay cryptographic keys from microdescriptors (SPEC-001)
 func (c *Client) FetchConsensus(ctx context.Context) ([]*Relay, error) {
