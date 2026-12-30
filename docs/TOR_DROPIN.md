@@ -90,6 +90,8 @@ SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流
 
 启动前可用 `SETCONF SocksPort=auto SafeSocks=1 DisableNetwork=0` 一起设置代理端口和策略并联网。在线时可用 `SETCONF DisableNetwork=1 SocksPort=0` 关闭网络并为下次启动禁用 SOCKS。动态修改仅支持单个 TCP SOCKS 监听，不能在线直接切换端口，库扩展选项需和网络开关分开设置。命令成功表示同步校验和监听成功，建路结果仍需查看启动进度。
 
+通过 `SETEVENTS CONF_CHANGED` 订阅已提交的配置变更。每条命令产生至多一条多行事件，重复键只报告最终值。设置失败或值没有变化时不发事件。可用另一个已认证连接监听，收到的变更顺序与提交顺序相同。
+
 `GETINFO status/bootstrap-phase` 和 `SETEVENTS STATUS_CLIENT` 提供启动进度。请求共识期间为 20，取得目录信息后为 75，至少一条通用电路开放后才报告 100。目录暂时不可用时会退避重试。Go 库通过 `StartControlled` 采用该模式，原有 `Start` 保留同步初始化行为。
 
 联网验收可设置环境变量 `TOR_INTEGRATION_TEST=1`，运行 `go test -tags=integration -count=1 -run '^TestRealControlledClient$' ./integration`。测试由 bine 启动独立客户端，自动发现 SOCKS 地址，经该代理访问 Tor Project 并检查 `IsTor`。

@@ -117,9 +117,10 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 	if s.closed || s.ctx.Err() != nil {
 		return configFailure(553, "客户端正在退出")
 	}
-	next := s.settings.Clone()
+	previous := *s.settings
 	online := s.current.Load() != nil
-	next.DisableNetwork = !online
+	previous.DisableNetwork = !online
+	next := previous.Clone()
 	defaults := config.DefaultCLIConfig()
 	hasOptions := false
 	hasNetwork := false
@@ -228,6 +229,24 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 		}
 	}
 	s.settings = next
+	// 仍持有操作锁，此处排队保证并发控制器看到的变更顺序等于提交顺序。
+	var changes control.ConfigChangedEvent
+	seen := make(map[string]bool)
+	for _, entry := range entries {
+		name := canonicalOption(entry.Name)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		old, _ := controlValue(&previous, name)
+		value, _ := controlValue(next, name)
+		if old != value {
+			changes = append(changes, control.ConfigEntry{Name: name, Value: value, HasValue: true})
+		}
+	}
+	if len(changes) > 0 {
+		s.host.PublishEvent(changes)
+	}
 	return nil
 }
 

@@ -13,6 +13,33 @@ type ConfigEntry struct {
 	HasValue bool
 }
 
+func (entry ConfigEntry) wire() string {
+	if !entry.HasValue {
+		return entry.Name
+	}
+	value := entry.Value
+	if strings.ContainsAny(value, "\r\n\x00") {
+		value = strconv.Quote(value)
+	}
+	return entry.Name + "=" + value
+}
+
+// ConfigChangedEvent 用一条完整的多行消息描述一次提交。
+type ConfigChangedEvent []ConfigEntry
+
+func (ConfigChangedEvent) Type() EventType { return EventConfChanged }
+func (event ConfigChangedEvent) Format() string {
+	var b strings.Builder
+	b.WriteString("650-CONF_CHANGED\r\n")
+	for _, item := range event {
+		b.WriteString("650-")
+		b.WriteString(item.wire())
+		b.WriteString("\r\n")
+	}
+	b.WriteString("650 OK")
+	return b.String()
+}
+
 // ConfigError 提供控制协议的错误码和适合回送控制器的简短说明。
 type ConfigError struct {
 	Code    int
@@ -92,14 +119,7 @@ func (s *Server) handleConfigBatch(conn *connection, provider BatchConfigProvide
 			if i == len(items)-1 {
 				prefix = "250 "
 			}
-			lines[i] = prefix + item.Name
-			if item.HasValue {
-				value := item.Value
-				if strings.ContainsAny(value, "\r\n\x00") {
-					value = strconv.Quote(value)
-				}
-				lines[i] += "=" + value
-			}
+			lines[i] = prefix + item.wire()
 		}
 		conn.writeDataReply(lines)
 		return

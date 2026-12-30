@@ -32,6 +32,8 @@ const (
 	EventStatusClient EventType = "STATUS_CLIENT"
 	// EventHSDesc 表示洋葱服务描述符的上传状态。
 	EventHSDesc EventType = "HS_DESC"
+	// EventConfChanged 只报告提交成功且实际生效的变化。
+	EventConfChanged EventType = "CONF_CHANGED"
 	// EventNotice indicates NOTICE severity log/status lines
 	EventNotice EventType = "NOTICE"
 )
@@ -322,7 +324,7 @@ func KnownEventTypes() []EventType {
 	return []EventType{
 		EventCirc, EventStream, EventBW, EventORConn,
 		EventNewDesc, EventGuard, EventNS,
-		EventAddrMap, EventStatusClient, EventNotice, EventHSDesc,
+		EventAddrMap, EventStatusClient, EventNotice, EventHSDesc, EventConfChanged,
 	}
 }
 
@@ -375,11 +377,10 @@ func (d *EventDispatcher) Dispatch(event Event) {
 
 	for conn, subscriptions := range d.subscribers {
 		if subscriptions[eventType] {
-			// 上传结果必须在本次 UPLOAD 之后送达。订阅者过慢时关闭连接，
-			// 避免阻塞托管任务或静默丢失发布结果。
-			if eventType == EventHSDesc && conn.hsEvents != nil {
+			// 配置提交和描述符上传按产生顺序送达。慢订阅者不能阻塞写入或静默丢失变更。
+			if (eventType == EventHSDesc || eventType == EventConfChanged) && conn.orderedEvents != nil {
 				select {
-				case conn.hsEvents <- formatted:
+				case conn.orderedEvents <- formatted:
 				default:
 					_ = conn.conn.Close()
 				}
