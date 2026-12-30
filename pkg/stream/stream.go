@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/opd-ai/go-tor/pkg/circuit"
@@ -66,6 +67,7 @@ func (s State) String() string {
 // Stream represents a single connection multiplexed over a circuit
 type Stream struct {
 	ID           uint16
+	ControlID    uint32 // 控制口编号独立于电路内的 16 位流号。
 	CircuitID    uint32
 	Target       string
 	Port         uint16
@@ -258,9 +260,13 @@ type streamKey struct {
 	streamID  uint16
 }
 
-// Manager manages multiple streams across circuits
+// 禁用再启用网络会创建新管理器，控制器仍保留旧编号，因此进程内连续分配。
+var nextControlID atomic.Uint32
+
+// Manager 同时维护电路内流号和控制器编号。
 type Manager struct {
 	streams   map[streamKey]*Stream
+	byControl map[uint32]*Stream
 	nextID    map[uint32]uint16 // 每条电路各自的下一候选 StreamID（CreateStream 用）
 	mu        sync.RWMutex
 	logger    *logger.Logger
@@ -276,6 +282,7 @@ func NewManager(log *logger.Logger) *Manager {
 
 	return &Manager{
 		streams:   make(map[streamKey]*Stream),
+		byControl: make(map[uint32]*Stream),
 		nextID:    make(map[uint32]uint16),
 		logger:    log.Component("stream-manager"),
 		closeChan: make(chan struct{}),
@@ -348,6 +355,14 @@ func (m *Manager) CreateStreamWithID(id uint16, circuitID uint32, target string,
 
 func (m *Manager) addStreamLocked(streamID uint16, circuitID uint32, target string, port uint16) (*Stream, error) {
 	stream := NewStream(streamID, circuitID, target, port, m.logger)
+	for {
+		id := nextControlID.Add(1)
+		if id != 0 && m.byControl[id] == nil {
+			stream.ControlID = id
+			m.byControl[id] = stream
+			break
+		}
+	}
 	m.streams[streamKey{circuitID: circuitID, streamID: streamID}] = stream
 
 	m.logger.Info("Stream created",
@@ -387,6 +402,7 @@ func (m *Manager) RemoveStream(circuitID uint32, streamID uint16) error {
 		m.logger.Error("Failed to close stream during removal", "function", "RemoveStream", "stream_id", streamID, "circuit_id", circuitID, "error", err)
 	}
 	delete(m.streams, key)
+	delete(m.byControl, stream.ControlID)
 
 	m.logger.Info("Stream removed", "stream_id", streamID, "circuit_id", circuitID)
 
@@ -421,6 +437,7 @@ func (m *Manager) Close() error {
 				m.logger.Error("Failed to close stream during shutdown", "function", "Close", "stream_id", key.streamID, "circuit_id", key.circuitID, "error", err)
 			}
 			delete(m.streams, key)
+			delete(m.byControl, stream.ControlID)
 		}
 
 		m.logger.Info("Stream manager closed")
@@ -459,6 +476,7 @@ func (m *Manager) Count() int {
 // StreamSnapshot 是 GETINFO stream-status 用的只读快照。
 type StreamSnapshot struct {
 	ID        uint16
+	ControlID uint32
 	CircuitID uint32
 	Target    string
 	Port      uint16
@@ -483,6 +501,7 @@ func (m *Manager) ListSnapshots() []StreamSnapshot {
 		}
 		out = append(out, StreamSnapshot{
 			ID:        s.ID,
+			ControlID: s.ControlID,
 			CircuitID: s.CircuitID,
 			Target:    s.Target,
 			Port:      s.Port,

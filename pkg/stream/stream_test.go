@@ -307,6 +307,30 @@ func TestManagerConcurrentOperations(t *testing.T) {
 	}
 }
 
+func TestControlStreamIDs(t *testing.T) {
+	seen := map[uint32]bool{}
+	for range 2 {
+		m := NewManager(nil)
+		for _, cid := range []uint32{10, 11} {
+			s, err := m.CreateStreamWithID(1, cid, "example.org", 443)
+			if err != nil || s.ID != 1 || s.ControlID == 0 || seen[s.ControlID] {
+				t.Fatal("跨电路或重启后流编号冲突", err)
+			}
+			seen[s.ControlID] = true
+		}
+		snaps := m.ListSnapshots()
+		if len(snaps) != 2 || snaps[0].ControlID == snaps[1].ControlID || !seen[snaps[0].ControlID] || !seen[snaps[1].ControlID] {
+			t.Fatal("状态快照使用了错误的编号")
+		}
+		if err := m.RemoveStream(10, 1); err != nil || len(m.byControl) != 1 {
+			t.Fatal("未移除控制口编号", err)
+		}
+		if err := m.Close(); err != nil || len(m.byControl) != 0 {
+			t.Fatal("管理器关闭后仍有流", err)
+		}
+	}
+}
+
 func TestListSnapshotsSkipsClosed(t *testing.T) {
 	mgr := NewManager(logger.NewDefault())
 	a, err := mgr.CreateStreamWithID(1, 10, "example.com", 80)

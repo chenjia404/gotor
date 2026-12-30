@@ -57,6 +57,10 @@ func TestFormatCircuitStatusLine(t *testing.T) {
 }
 
 func TestFormatStreamStatusLine(t *testing.T) {
+	e := &StreamEvent{StreamID: 70001, Status: "SUCCEEDED", CircuitID: 5, Target: "example.org:443"}
+	if e.Format() != "650 STREAM 70001 SUCCEEDED 5 example.org:443" || "650 STREAM "+FormatStreamStatusLine(e.StreamID, e.Status, e.CircuitID, e.Target, "", "") != e.Format() {
+		t.Fatal("流事件和状态快照应保留完整控制编号")
+	}
 	got := FormatStreamStatusLine(15, "SUCCEEDED", 7, "example.com:80", "USER", "")
 	if got != "15 SUCCEEDED 7 example.com:80 PURPOSE=USER" {
 		t.Fatalf("%s", got)

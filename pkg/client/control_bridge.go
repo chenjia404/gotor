@@ -2,7 +2,6 @@ package client
 
 import (
 	"github.com/opd-ai/go-tor/pkg/control"
-	"github.com/opd-ai/go-tor/pkg/security"
 )
 
 // controlEventBridge 把 SOCKS 流事件桥接到 Control EventDispatcher。
@@ -15,7 +14,7 @@ func (b *controlEventBridge) PublishStream(streamID, circuitID uint32, status, t
 		return
 	}
 	b.dispatcher.Dispatch(&control.StreamEvent{
-		StreamID:  security.Uint32ToUint16(streamID),
+		StreamID:  streamID,
 		Status:    status,
 		CircuitID: circuitID,
 		Target:    target,

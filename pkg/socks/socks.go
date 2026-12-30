@@ -885,7 +885,7 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		"stream_id", strm.ID,
 		"circuit_id", circ.ID,
 		"target", targetAddr)
-	s.publishStream(uint32(strm.ID), circ.ID, "NEW", targetAddr)
+	s.publishStream(strm.ControlID, circ.ID, "NEW", targetAddr)
 
 	// Update stream state
 	strm.SetState(stream.StateConnecting)
@@ -894,14 +894,14 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 	// AUDIT-MED-2 FIX: Pass ctx to respect connection-scoped context
 	if err := circ.OpenStream(ctx, strm.ID, hostStr, port); err != nil {
 		s.logger.Error("Failed to open stream", "stream_id", strm.ID, "error", err)
-		s.publishStream(uint32(strm.ID), circ.ID, "FAILED", targetAddr)
+		s.publishStream(strm.ControlID, circ.ID, "FAILED", targetAddr)
 		s.trySendReply(conn, replyHostUnreachable, nil)
 		return
 	}
 
 	// Stream is now connected
 	strm.SetState(stream.StateConnected)
-	s.publishStream(uint32(strm.ID), circ.ID, "SUCCEEDED", targetAddr)
+	s.publishStream(strm.ControlID, circ.ID, "SUCCEEDED", targetAddr)
 
 	s.logger.Info("Stream connected",
 		"stream_id", strm.ID,
@@ -912,7 +912,7 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 
 	// Relay data bidirectionally between SOCKS client and Tor circuit
 	s.relayDataThroughCircuit(ctx, conn, circ, strm)
-	s.publishStream(uint32(strm.ID), circ.ID, "CLOSED", targetAddr)
+	s.publishStream(strm.ControlID, circ.ID, "CLOSED", targetAddr)
 }
 
 // handshake performs SOCKS5 handshake and returns optional username for isolation

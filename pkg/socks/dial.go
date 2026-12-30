@@ -120,10 +120,10 @@ func (s *Server) trackDialStream(sc *circuit.StreamConn, circuitID uint32, host 
 	}
 	strm.SetState(stream.StateConnected)
 	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
-	s.publishStream(uint32(sid), circuitID, "SUCCEEDED", target)
+	s.publishStream(strm.ControlID, circuitID, "SUCCEEDED", target)
 	sc.AfterClose(func() {
 		_ = s.streamMgr.RemoveStream(circuitID, sid)
-		s.publishStream(uint32(sid), circuitID, "CLOSED", target)
+		s.publishStream(strm.ControlID, circuitID, "CLOSED", target)
 	})
 }
 

@@ -102,7 +102,7 @@ func FormatCircuitStatusLine(id uint32, status, path, buildFlags, purpose string
 }
 
 // FormatStreamStatusLine 是 GETINFO stream-status 的一行，等于 STREAM 事件去掉 "650 STREAM "。
-func FormatStreamStatusLine(streamID uint16, status string, circID uint32, target, purpose, reason string) string {
+func FormatStreamStatusLine(streamID uint32, status string, circID uint32, target, purpose, reason string) string {
 	if status == "" {
 		status = "NEW"
 	}
@@ -122,7 +122,7 @@ func FormatStreamStatusLine(streamID uint16, status string, circID uint32, targe
 // StreamEvent represents a stream status change event
 // Format: 650 STREAM <StreamID> <Status> <CircuitID> <Target>
 type StreamEvent struct {
-	StreamID  uint16
+	StreamID  uint32
 	Status    string // NEW, NEWRESOLVE, REMAP, SENTCONNECT, SENTRESOLVE, SUCCEEDED, FAILED, CLOSED, DETACHED
 	CircuitID uint32
 	Target    string // host:port

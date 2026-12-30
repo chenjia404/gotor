@@ -96,7 +96,7 @@ func (c *Client) controlStreamStatus() string {
 			continue
 		}
 		target := controlStreamTarget(sn.Target, sn.Port)
-		lines = append(lines, control.FormatStreamStatusLine(sn.ID, status, sn.CircuitID, target, purpose, ""))
+		lines = append(lines, control.FormatStreamStatusLine(sn.ControlID, status, sn.CircuitID, target, purpose, ""))
 	}
 	return strings.Join(lines, "\n")
 }
