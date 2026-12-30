@@ -194,6 +194,7 @@ func (s *networkController) stats() Stats {
 	if n != nil && n.started.Load() {
 		stats := n.client.localStats()
 		stats.ControlPort, stats.ControlListener = base.ControlPort, base.ControlListener
+		stats.ConfigText = config.DumpConfig(s.settings, "short")
 		return stats
 	}
 	// 初始化期间只有控制口和已绑定的 SOCKS 可报告，不读取正在变更的建路字段。

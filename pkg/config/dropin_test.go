@@ -25,6 +25,21 @@ func TestAutomapConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTargetPolicyConfig(t *testing.T) {
+	cfg := DefaultCLIConfig()
+	if !cfg.ClientRejectInternalAddresses || DefaultConfig().ClientRejectInternalAddresses {
+		t.Fatal("命令行默认拒绝内网地址，库保持原默认值")
+	}
+	for _, key := range []string{"SafeSocks", "TestSocks", "ClientRejectInternalAddresses"} {
+		if err := LoadFromReader(strings.NewReader(key+" typo"), cfg); err == nil || !cfg.ClientRejectInternalAddresses {
+			t.Fatal("错误的布尔值不得关闭保护", key)
+		}
+	}
+	if err := LoadFromReader(strings.NewReader("ClientRejectInternalAddresses off\nTestSocks yes\nSafeSocks 1"), cfg); err != nil || cfg.ClientRejectInternalAddresses || !cfg.TestSocks || !cfg.SafeSocks {
+		t.Fatal("旧配置中的布尔值无法读取", err)
+	}
+}
+
 func TestDefaultCLIConfigDoesNotEnableExit(t *testing.T) {
 	cli := DefaultCLIConfig()
 	if cli.ExitRelay {

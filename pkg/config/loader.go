@@ -264,14 +264,19 @@ func processConfigOption(cfg *Config, key, value string, st *loadState) error {
 	case "UnixSocksGroupWritable":
 		cfg.UnixSocksGroupWritable = parseBool(value)
 
-	case "SafeSocks":
-		cfg.SafeSocks = parseBool(value)
-
-	case "TestSocks":
-		cfg.TestSocks = parseBool(value)
-
-	case "ClientRejectInternalAddresses":
-		cfg.ClientRejectInternalAddresses = parseBool(value)
+	case "SafeSocks", "TestSocks", "ClientRejectInternalAddresses":
+		enabled, valid := parseBoolValue(value)
+		if !valid {
+			return fmt.Errorf("%s 必须是布尔值", key)
+		}
+		switch key {
+		case "SafeSocks":
+			cfg.SafeSocks = enabled
+		case "TestSocks":
+			cfg.TestSocks = enabled
+		case "ClientRejectInternalAddresses":
+			cfg.ClientRejectInternalAddresses = enabled
+		}
 
 	case "CircuitPadding":
 		cfg.EnableCircuitPadding = parseBool(value)
@@ -1202,14 +1207,19 @@ func parseDoSInterval(s string) (time.Duration, error) {
 }
 
 func parseBool(s string) bool {
+	value, _ := parseBoolValue(s)
+	return value
+}
+
+func parseBoolValue(s string) (value, valid bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	switch s {
 	case "1", "true", "yes", "on":
-		return true
+		return true, true
 	case "0", "false", "no", "off":
-		return false
+		return false, true
 	default:
-		return false
+		return false, false
 	}
 }
 

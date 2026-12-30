@@ -102,6 +102,10 @@ func (c *Client) checkHTTPTunnelTarget(host string, port uint16) (string, uint16
 	return c.rewriteAndCheckTarget(host, port)
 }
 
+func targetPolicy(cfg *config.Config) socks.TargetPolicy {
+	return socks.TargetPolicy{SafeSocks: cfg.SafeSocks, TestSocks: cfg.TestSocks, RejectInternal: cfg.ClientRejectInternalAddresses}
+}
+
 func (c *Client) rewriteAndCheckTarget(host string, port uint16) (string, uint16, error) {
 	host, p, err := c.addresses.Rewrite(host, strconv.Itoa(int(port)))
 	if err != nil {
@@ -112,15 +116,13 @@ func (c *Client) rewriteAndCheckTarget(host string, port uint16) (string, uint16
 		return "", 0, fmt.Errorf("映射后的端口无效")
 	}
 	port = uint16(n)
-	destIP := net.ParseIP(host)
-	if c.config.TestSocks && destIP != nil {
-		c.logger.Info("TestSocks: destination is an IP literal", "host", host)
+	if c.owner != nil {
+		err = c.socksServer.CheckTarget(host)
+	} else {
+		err = targetPolicy(c.config).Check(host, c.logger)
 	}
-	if c.config.SafeSocks && destIP != nil {
-		return "", 0, fmt.Errorf("SafeSocks rejected IP literal")
-	}
-	if c.config.ClientRejectInternalAddresses && destIP != nil && socks.IsInternalIP(destIP) {
-		return "", 0, fmt.Errorf("ClientRejectInternalAddresses")
+	if err != nil {
+		return "", 0, err
 	}
 	return host, port, nil
 }

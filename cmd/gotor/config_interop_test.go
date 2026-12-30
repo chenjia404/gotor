@@ -64,7 +64,7 @@ func checkControllerConfig(t *testing.T, ctrl *bine.Conn) {
 	}
 	for i, want := range [][]string{
 		{"SocksPort Dependent", "NewCircuitPeriod TimeInterval", "SafeSocks Boolean", "HiddenServiceOptions Virtual", "HiddenServicePort Dependent", "ExitNodes RouterList", "DataDirectory Filename"},
-		{"SafeSocks \"0\"", "MaxCircuitDirtiness \"10 minutes\"", "NewCircuitPeriod \"30 seconds\"", "DisableNetwork \"0\""},
+		{"SafeSocks \"0\"", "ClientRejectInternalAddresses \"1\"", "MaxCircuitDirtiness \"10 minutes\"", "NewCircuitPeriod \"30 seconds\"", "DisableNetwork \"0\""},
 	} {
 		lines := strings.Split(meta[i].Val, "\n")
 		for _, line := range want {
@@ -85,6 +85,11 @@ func checkControllerConfig(t *testing.T, ctrl *bine.Conn) {
 		{"SETCONF SafeSocks=\"1", "512"},
 		{"GETCONF SafeSocks UnknownGotorOption", "552"},
 		{"GETCONF SafeSocks", "250 SafeSocks=0"},
+		{"GETCONF ClientRejectInternalAddresses", "250 ClientRejectInternalAddresses=1"},
+		{"SETCONF ClientRejectInternalAddresses=0", "250 OK"},
+		{"GETCONF ClientRejectInternalAddresses", "250 ClientRejectInternalAddresses=0"},
+		{"RESETCONF ClientRejectInternalAddresses", "250 OK"},
+		{"GETCONF ClientRejectInternalAddresses", "250 ClientRejectInternalAddresses=1"},
 		{"SETCONF MaxCircuitDirtiness=\"2.5 minutes\" NewCircuitPeriod=5 TestSocks=1", "250 OK"},
 		{"GETCONF MaxCircuitDirtiness NewCircuitPeriod TestSocks", "250-MaxCircuitDirtiness=150|250-NewCircuitPeriod=5|250 TestSocks=1"},
 		{"SETCONF TestSocks", "250 OK"},

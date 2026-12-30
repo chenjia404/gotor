@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/opd-ai/go-tor/pkg/addrmap"
@@ -164,6 +165,7 @@ type Server struct {
 	streamMgr         *stream.Manager           // Stream manager for multiplexing
 	isolationEnforcer *stream.IsolationEnforcer // Stream isolation enforcement (ROADMAP 2.2)
 	onionClient       *onion.Client
+	targetPolicy      atomic.Pointer[TargetPolicy]
 	onionSession      func(context.Context) (*onion.Client, error)
 	logger            *logger.Logger
 	config            *Config // SEC-L006: Configurable server settings
@@ -764,20 +766,10 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		return
 	}
 	destIP := net.ParseIP(hostStr)
-	if s.config != nil {
-		if s.config.TestSocks && destIP != nil {
-			s.logger.Info("TestSocks: destination is an IP literal", "target", targetAddr)
-		}
-		if s.config.SafeSocks && destIP != nil {
-			s.logger.Warn("SafeSocks rejected IP literal", "target", targetAddr)
-			s.trySendReply(conn, replyConnectionNotAllowed, nil)
-			return
-		}
-		if s.config.RejectInternal && destIP != nil && isInternalIP(destIP) {
-			s.logger.Warn("ClientRejectInternalAddresses", "target", targetAddr)
-			s.trySendReply(conn, replyConnectionNotAllowed, nil)
-			return
-		}
+	if err := s.CheckTarget(hostStr); err != nil {
+		s.logger.Warn("拒绝代理目标", "error", err)
+		s.trySendReply(conn, replyConnectionNotAllowed, nil)
+		return
 	}
 
 	s.mu.Lock()

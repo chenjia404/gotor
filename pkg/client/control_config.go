@@ -142,7 +142,7 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 	previous.DisableNetwork = !online
 	next := previous.Clone()
 	defaults := config.DefaultCLIConfig()
-	hasOptions := false
+	needsRestart := false
 	hasNetwork := false
 	hasExtension := false
 	seenSocks := false
@@ -151,10 +151,13 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 		if _, known := controlValue(next, name); !known {
 			return configFailure(552, fmt.Sprintf("Unrecognized option %q", entry.Name))
 		}
-		if name == "DisableNetwork" {
+		switch name {
+		case "DisableNetwork":
 			hasNetwork = true
-		} else {
-			hasOptions = true
+		case "SafeSocks", "TestSocks", "ClientRejectInternalAddresses":
+			// 连接目标策略在下一次请求时读取，可整批在线替换。
+		default:
+			needsRestart = true
 		}
 		if name == "SocksPort" {
 			if seenSocks {
@@ -228,7 +231,7 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 	if hasNetwork && hasExtension {
 		return configFailure(553, "扩展选项需与网络开关分开设置")
 	}
-	if online && !next.DisableNetwork && hasOptions {
+	if online && !next.DisableNetwork && needsRestart {
 		return configFailure(553, "更改网络配置时请先禁用网络，或在同一条命令中指定 DisableNetwork=1")
 	}
 	if err := next.Validate(); err != nil {
@@ -247,6 +250,10 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 			}
 			return configFailure(553, "无法启动网络或绑定代理监听")
 		}
+	} else if n := s.current.Load(); n != nil {
+		n.client.socksServer.SetTargetPolicy(targetPolicy(next))
+	} else {
+		return configFailure(553, "网络实例已退出")
 	}
 	s.settings = next
 	// 仍持有操作锁，此处排队保证并发控制器看到的变更顺序等于提交顺序。

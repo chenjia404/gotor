@@ -58,6 +58,67 @@ func TestControllerConfigCatalog(t *testing.T) {
 	}
 }
 
+func TestControllerLiveTargetPolicy(t *testing.T) {
+	// 将目录请求保持在初始化阶段，测试期间不建立外部电路。
+	d := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(d.Close)
+	c, ctrl := offlineController(t, d.URL, false)
+	send := func(cmd string) {
+		t.Helper()
+		if _, err := ctrl.SendRequest("%s", cmd); err != nil {
+			t.Fatal(cmd, err)
+		}
+	}
+	send("SETCONF DisableNetwork=0")
+	n, port := c.controller.current.Load(), c.GetStats().SocksPort
+	checkHTTP := func(host string, allowed bool) {
+		t.Helper()
+		_, _, err := n.client.checkHTTPTunnelTarget(host, 443)
+		if (err == nil) != allowed {
+			t.Fatal("HTTP CONNECT 目标检查与预期不符", host, err)
+		}
+	}
+	checkDenied := func(conn net.Conn) {
+		t.Helper()
+		var reply [10]byte
+		if _, err := io.ReadFull(conn, reply[:]); err != nil || reply[0] != 5 || reply[1] != 2 {
+			t.Fatal("未收到 SOCKS 策略拒绝", reply, err)
+		}
+	}
+	checkHTTP("192.0.2.1", true)
+	checkDenied(socksMappingRequest(t, port, 1, "printer.Local."))
+	conn := localProxyConn(t, port)
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	var method [2]byte
+	if _, err := io.ReadFull(conn, method[:]); err != nil || method != [2]byte{5, 0} {
+		t.Fatal("握手失败", method, err)
+	}
+	send("SETCONF SafeSocks=1 TestSocks=1")
+	if _, err := ctrl.SendRequest("SETCONF SafeSocks=0 TestSocks=2"); err == nil {
+		t.Fatal("错误设置未被拒绝")
+	}
+	if _, err := conn.Write([]byte{5, 1, 0, 1, 192, 0, 2, 1, 0, 80}); err != nil {
+		t.Fatal(err)
+	}
+	checkDenied(conn)
+	checkHTTP("192.0.2.1", false)
+	info, err := ctrl.GetInfo("config-text")
+	if err != nil || len(info) != 1 || !strings.Contains(info[0].Val, "SafeSocks 1") || !strings.Contains(info[0].Val, "TestSocks 1") {
+		t.Fatal("在线策略与配置文本不一致", err)
+	}
+	send("SETCONF SafeSocks=0 ClientRejectInternalAddresses=0")
+	checkHTTP("192.168.1.1", true)
+	send("RESETCONF ClientRejectInternalAddresses SafeSocks TestSocks")
+	checkHTTP("192.168.1.1", false)
+	checkHTTP("192.0.2.1", true)
+	checkDenied(socksMappingRequest(t, port, 1, "192.168.1.1"))
+	if c.controller.current.Load() != n || c.GetStats().SocksPort != port {
+		t.Fatal("在线切换策略重启了网络或替换了端口")
+	}
+}
+
 func TestControllerAtomicEnable(t *testing.T) {
 	d := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(d.Close)

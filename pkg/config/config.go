@@ -751,6 +751,7 @@ func (c *Config) Clone() *Config {
 func DefaultCLIConfig() *Config {
 	// DumpConfig 和控制端口状态查询也走这里，读取默认值不能打开套接字。
 	cfg := baseConfig(defaultTorDataDir(), 9050, 0)
+	cfg.ClientRejectInternalAddresses = true
 	cfg.AllowUnauthenticatedControl = false
 	if cfg.CacheDirectory == "" {
 		cfg.CacheDirectory = cfg.DataDirectory
