@@ -196,13 +196,8 @@ func tryCompleteHTTPBody(raw []byte) ([]byte, bool, error) {
 		statusLine = headers[:i]
 	}
 	parts := strings.Fields(statusLine)
-	statusOK := false
-	for _, p := range parts {
-		if p == "200" {
-			statusOK = true
-			break
-		}
-	}
+	// 只核对状态码字段。错误原因中出现 200 不表示上传成功。
+	statusOK := len(parts) >= 2 && (parts[0] == "HTTP/1.0" || parts[0] == "HTTP/1.1") && parts[1] == "200"
 	body := raw[headerEnd+4:]
 	cl := httpContentLength(headers)
 	if cl < 0 {
@@ -224,14 +219,6 @@ func parseHTTPResponseBody(raw []byte) ([]byte, error) {
 	br := bufio.NewReader(bytes.NewReader(raw))
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
-		// 宽松：若已有 \r\n\r\n 则取其后为 body
-		if i := bytes.Index(raw, []byte("\r\n\r\n")); i >= 0 {
-			statusLine := string(raw[:bytes.IndexByte(raw, '\n')])
-			if !strings.Contains(statusLine, "200") {
-				return nil, fmt.Errorf("directory HTTP status: %s", strings.TrimSpace(statusLine))
-			}
-			return raw[i+4:], nil
-		}
 		return nil, fmt.Errorf("parse HTTP response: %w", err)
 	}
 	defer resp.Body.Close()

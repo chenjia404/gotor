@@ -56,6 +56,8 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 禁用网络时只注册身份。重新启用后，通用电路就绪才开始建立介绍点和发布描述符。注册成功只表示控制器已持有该服务。使用 `GOTOR_TEST_TOR` 指定官方可执行文件，运行 `go test -count=1 ./cmd/gotor -run 'TestGotorControllerLifecycle/EphemeralOnion'` 可离线验证密钥双向导入和连接归属。
 
+通过 `SETEVENTS HS_DESC` 订阅描述符上传事件。托管时按已验签共识获取 HSDir 微描述符，多个服务复用本地缓存。缺少目录身份时不会向任意其他节点发布。每个目标的 `UPLOAD` 表示进入上传队列，`UPLOADED` 表示对应目录通过 BEGIN_DIR 返回 HTTP 200，`FAILED` 表示该目标上传失败。目录接收成功仍需另行验证其他客户端能否访问该服务。
+
 ### 控制器接入
 
 目录查询按 [Tor 控制协议](https://spec.torproject.org/control-spec/commands.html) 提供以下 `GETINFO` 键，查询本身不触发下载。

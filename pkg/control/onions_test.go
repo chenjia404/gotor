@@ -5,12 +5,50 @@ import (
 	"net"
 	"net/textproto"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	bine "github.com/cretz/bine/control"
 	"github.com/opd-ai/go-tor/pkg/onion"
 )
+
+func TestOnionUploadEvents(t *testing.T) {
+	server, _ := setupTestServer(t)
+	raw := connectToServer(t, server)
+	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+	wire := textproto.NewConn(raw)
+	if _, _, err := wire.ReadResponse(250); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"AUTHENTICATE", "SETEVENTS HS_DESC"} {
+		if err := wire.PrintfLine("%s", cmd); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := wire.ReadResponse(250); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, err := onion.GenerateEphemeralIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, fp := key.ServiceID(), strings.Repeat("AB", 20)
+	actions := []string{"UPLOAD", "FAILED", "UPLOAD", "UPLOADED"}
+	for _, action := range actions {
+		server.ReportOnionUpload(action, id, fp)
+	}
+	for _, action := range actions {
+		line, err := wire.ReadLine()
+		if err != nil || !strings.HasPrefix(line, "650 HS_DESC ") {
+			t.Fatal("未收到上传事件", err)
+		}
+		event := bine.ParseHSDescEvent(strings.TrimPrefix(line, "650 HS_DESC "))
+		if event.Action != action || event.Address != id || event.AuthType != "NO_AUTH" || event.HSDir != "$"+fp || (action == "FAILED") != (event.Reason != "") {
+			t.Fatal("上传事件顺序或内容不符")
+		}
+	}
+}
 
 func TestOnionNetworkLifetime(t *testing.T) {
 	server, _ := setupTestServer(t)

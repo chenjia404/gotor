@@ -153,6 +153,7 @@ type connection struct {
 	ownsProcess          bool
 	events               map[string]bool // subscribed events
 	safeCookieClientHash []byte          // AUTHCHALLENGE 后期望的 ClientHash
+	hsEvents             chan string
 	mu                   sync.Mutex
 }
 
@@ -359,7 +360,24 @@ func (s *Server) handleConnection(netConn net.Conn) {
 		writer:        bufio.NewWriter(netConn),
 		authenticated: false,
 		events:        make(map[string]bool),
+		hsEvents:      make(chan string, 128),
 	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		for msg := range conn.hsEvents {
+			conn.mu.Lock()
+			_, err := conn.writer.WriteString(msg + "\r\n")
+			if err == nil {
+				err = conn.writer.Flush()
+			}
+			conn.mu.Unlock()
+			if err != nil {
+				_ = netConn.Close()
+				return
+			}
+		}
+	}()
 
 	// Register connection
 	s.connsMu.Lock()
@@ -370,6 +388,7 @@ func (s *Server) handleConnection(netConn net.Conn) {
 	defer func() {
 		// Unsubscribe from events
 		s.dispatcher.Unsubscribe(conn)
+		close(conn.hsEvents)
 		s.onions.disconnect(conn)
 
 		s.connsMu.Lock()

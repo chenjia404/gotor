@@ -101,6 +101,9 @@ type ServiceConfig struct {
 	// PortTargets 允许控制器为同一个虚拟端口提供多个后端。
 	PortTargets map[int][]string
 
+	// DescriptorUpload 接收真实目录上传任务的开始和结果，不传递私钥或描述符内容。
+	DescriptorUpload func(action, serviceID, directoryID string)
+
 	// Number of introduction points (default: 3, min: 1, max: 10)
 	NumIntroPoints int
 
@@ -826,6 +829,9 @@ func (s *Service) publishDescriptor(ctx context.Context, hsdirs []*HSDirectory) 
 		}
 	}
 	if len(selectedHSDirs) == 0 {
+		if !s.config.AllowPlaceholderIntros {
+			return fmt.Errorf("缺少可用的服务目录环，拒绝向其他节点发布")
+		}
 		// 无 Ed25519 身份时回退旧启发式（占位单测）
 		hsdir := NewHSDir(s.logger)
 		for replica := 0; replica < 2; replica++ {
@@ -861,13 +867,27 @@ func (s *Service) publishDescriptor(ctx context.Context, hsdirs []*HSDirectory) 
 		"sig_b64_len", descriptorSignatureBase64Len(desc))
 
 	published := 0
+	report := func(action string, target *HSDirectory) {
+		if s.config.DescriptorUpload != nil && !s.config.AllowPlaceholderIntros && ctx.Err() == nil {
+			s.config.DescriptorUpload(action, strings.TrimSuffix(s.GetAddress(), ".onion"), target.Fingerprint)
+		}
+	}
+	// 先告知控制器这批上传的全部目标，单个目录失败不能代表整批失败。
+	for _, target := range selectedHSDirs {
+		report("UPLOAD", target)
+	}
 	for _, targetHSDir := range selectedHSDirs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := s.uploadDescriptor(ctx, targetHSDir, desc, 1); err != nil {
+			report("FAILED", targetHSDir)
 			s.logger.Warn("Failed to publish to HSDir",
 				"hsdir", targetHSDir.Fingerprint,
 				"error", err)
 			continue
 		}
+		report("UPLOADED", targetHSDir)
 		published++
 		s.logger.Debug("Descriptor published",
 			"hsdir", targetHSDir.Fingerprint)

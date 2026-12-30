@@ -42,3 +42,15 @@ func TestParseHTTPResponseBody(t *testing.T) {
 		t.Fatal("404 must fail")
 	}
 }
+
+func TestDirectoryResponseRequiresSuccessStatus(t *testing.T) {
+	for _, line := range []string{"HTTP/1.0 503 expected 200", "HTTP/1.1 400 not 200", "bad 200 OK"} {
+		raw := []byte(line + "\r\nContent-Length: 0\r\n\r\n")
+		if _, ok, err := tryCompleteHTTPBody(raw); err == nil || ok {
+			t.Fatalf("误判为成功 %q", line)
+		}
+		if _, err := parseHTTPResponseBody(raw); err == nil {
+			t.Fatalf("流结束时误判为成功 %q", line)
+		}
+	}
+}

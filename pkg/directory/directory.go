@@ -167,6 +167,7 @@ type Client struct {
 	nsLastSignedSHA3Hex string
 	avoidDiskWrites     bool
 	microdescDisk       *microdescDiskCache
+	hostingGate         chan struct{}
 }
 
 // AuthorityCertCache caches authority signing certificates for consensus verification

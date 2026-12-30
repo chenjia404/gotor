@@ -16,6 +16,30 @@ import (
 // OnionHost 在一轮网络实例中托管临时服务，直到上下文取消或启动失败。
 type OnionHost func(context.Context, *onion.EphemeralIdentity, map[int][]string) error
 
+type onionUploadEvent string
+
+func (onionUploadEvent) Type() EventType  { return EventHSDesc }
+func (e onionUploadEvent) Format() string { return string(e) }
+
+// ReportOnionUpload 仅用于真实的描述符上传，不随 ADD_ONION 的本地注册触发。
+func (s *Server) ReportOnionUpload(action, id, dir string) {
+	if action != "UPLOAD" && action != "UPLOADED" && action != "FAILED" {
+		return
+	}
+	if _, err := onion.ParseAddress(id); err != nil || len(id) != onion.V3AddressLength {
+		return
+	}
+	fp := LongName(dir, "")
+	if fp == "" {
+		fp = "UNKNOWN"
+	}
+	line := "650 HS_DESC " + action + " " + id + " NO_AUTH " + fp
+	if action == "FAILED" {
+		line += " REASON=UNEXPECTED"
+	}
+	s.dispatcher.Dispatch(onionUploadEvent(line))
+}
+
 type onionRegistration struct {
 	owner    *connection // nil 表示 Detach
 	identity *onion.EphemeralIdentity

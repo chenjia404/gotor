@@ -94,7 +94,10 @@ func (c *Client) startOnionService(ctx context.Context, sc *onion.ServiceConfig)
 		return nil, fmt.Errorf("托管服务需要目录、选路器和电路管理器")
 	}
 
-	networkRelays := c.pathSelector.GetRelays()
+	networkRelays, err := c.directory.HostingRelays(ctx)
+	if err != nil {
+		return nil, err
+	}
 	introCandidates := onion.IntroPointCandidatesFromRelays(networkRelays)
 	if len(introCandidates) == 0 {
 		return nil, fmt.Errorf("共识中缺少可用的介绍点")
@@ -108,6 +111,7 @@ func (c *Client) startOnionService(ctx context.Context, sc *onion.ServiceConfig)
 	begindir.SetMicrodescLoader(c.directory)
 	begindir.SetVanguards(c.vanguards, c.guardManager)
 	sc.CircuitBuilder = builder
+	sc.DescriptorUpload = c.eventServer().ReportOnionUpload
 	sc.PathSelector = c.pathSelector
 	sc.Vanguards = c.vanguards
 	sc.GuardManager = c.guardManager

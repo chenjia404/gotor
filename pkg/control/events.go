@@ -30,6 +30,8 @@ const (
 	EventAddrMap EventType = "ADDRMAP"
 	// EventStatusClient indicates client status messages
 	EventStatusClient EventType = "STATUS_CLIENT"
+	// EventHSDesc 表示洋葱服务描述符的上传状态。
+	EventHSDesc EventType = "HS_DESC"
 	// EventNotice indicates NOTICE severity log/status lines
 	EventNotice EventType = "NOTICE"
 )
@@ -320,7 +322,7 @@ func KnownEventTypes() []EventType {
 	return []EventType{
 		EventCirc, EventStream, EventBW, EventORConn,
 		EventNewDesc, EventGuard, EventNS,
-		EventAddrMap, EventStatusClient, EventNotice,
+		EventAddrMap, EventStatusClient, EventNotice, EventHSDesc,
 	}
 }
 
@@ -373,6 +375,16 @@ func (d *EventDispatcher) Dispatch(event Event) {
 
 	for conn, subscriptions := range d.subscribers {
 		if subscriptions[eventType] {
+			// 上传结果必须在本次 UPLOAD 之后送达。订阅者过慢时关闭连接，
+			// 避免阻塞托管任务或静默丢失发布结果。
+			if eventType == EventHSDesc && conn.hsEvents != nil {
+				select {
+				case conn.hsEvents <- formatted:
+				default:
+					_ = conn.conn.Close()
+				}
+				continue
+			}
 			// Send event asynchronously to avoid blocking
 			go func(c *connection, msg string) {
 				c.mu.Lock()
