@@ -107,8 +107,16 @@ DNSPort 127.0.0.1:5353
 - `state`（含 `Guard in=default rsa_id=... nickname=...`；读优先于 `guard_state.json`，写两者；`rsa_id` 须为 40 位十六进制，否则丢弃并回退 json）
 - `control_auth_cookie`
 - `keys/`（`--keygen` / `--list-fingerprint`；可读 C Tor `secret_id_key` / `ed25519_master_id_secret_key` / `secret_onion_key_ntor`）
-- HiddenServiceDir（既有）
+- HiddenServiceDir 支持 C Tor v3 身份与旧版 gotor 身份，见下文
 - CacheDirectory：`cached-certs`（DataDirectory，既有）、`cached-microdesc-consensus`（验签成功后原子写；启动再验签，过期不用）、`cached-microdescs` + `cached-microdescs.new`（`@last-listed`；哈希前去掉 `@` 行）
+
+### 洋葱服务身份目录
+
+通过 torrc 新建的服务使用 C Tor v3 的二进制密钥格式，生成 `hs_ed25519_secret_key`、`hs_ed25519_public_key` 和 `hostname`。读取已有目录时会校验密钥头、长度和已有公钥、地址的一致性。无法识别私钥或仅残留公钥、地址、旧状态时，启动会失败并保留原文件。不要同时用两个进程托管同一身份。
+
+旧版 gotor 的十六进制身份和配套 `hs_ntor_secret_key` 继续可读，不自动迁移。Go 库直接调用 `NewService` 时，可设置 `ServiceConfig.TorKeyFormat` 选择新目录格式。旧版 `LoadIdentityKey` 和 `ExportKeys` 需要原始种子，不适用于官方扩展身份。备份时请保护整个目录。
+
+本地复测可将 `GOTOR_TEST_TOR` 设为官方 Tor 可执行文件的绝对路径，再运行 `go test ./pkg/onion -run '^TestOfficialTorServiceIdentity$' -count=1`。使用 C Tor 0.4.9.18 已验证双方能读取对方生成的身份并得到相同地址。测试使用临时目录并设置 `DisableNetwork 1`，不涉及公网发布。
 
 ## 中继 / 出口（PARTIAL）
 

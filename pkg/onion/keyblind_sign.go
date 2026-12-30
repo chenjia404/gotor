@@ -22,8 +22,11 @@ func DeriveBlindedSigningMaterial(identityPriv ed25519.PrivateKey, timePeriod ui
 		return nil, fmt.Errorf("invalid identity private key length")
 	}
 	pub := identityPriv.Public().(ed25519.PublicKey)
-	seed := identityPriv.Seed()
-	h := sha512.Sum512(seed)
+	return deriveExpandedSigningMaterial(pub, expandTorIdentity(identityPriv), timePeriod)
+}
+
+// deriveExpandedSigningMaterial 两种落盘格式在完成身份解码后共用致盲签名流程。
+func deriveExpandedSigningMaterial(pub ed25519.PublicKey, h *[64]byte, timePeriod uint64) (*BlindedSigningMaterial, error) {
 	a, err := new(edwards25519.Scalar).SetBytesWithClamping(h[:32])
 	if err != nil {
 		return nil, err

@@ -181,8 +181,9 @@ func TestIntroPointManager_HealthChecking(t *testing.T) {
 
 	manager.RegisterIntroPoint(1001)
 
-	// Record old last checked time
+	// 显式设置上一次检查时间，避免两次读取落在 Windows 的同一时钟刻度。
 	manager.mu.Lock()
+	manager.health[1001].LastChecked = time.Now().Add(-time.Second)
 	oldChecked := manager.health[1001].LastChecked
 	manager.mu.Unlock()
 

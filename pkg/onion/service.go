@@ -28,10 +28,11 @@ type Service struct {
 	mu sync.RWMutex
 
 	// Identity
-	identityKey ed25519.PrivateKey // 64-byte Ed25519 private key
-	publicKey   ed25519.PublicKey  // 32-byte Ed25519 public key
-	address     *Address           // Derived .onion address
-	ntorKey     []byte             // 32-byte Curve25519 ntor private key for rendezvous
+	identityKey      ed25519.PrivateKey // Go 库和旧目录使用的种子加公钥
+	expandedIdentity *[64]byte          // 官方 Tor 目录使用的扩展身份
+	publicKey        ed25519.PublicKey  // 32-byte Ed25519 public key
+	address          *Address           // Derived .onion address
+	ntorKey          []byte             // 32-byte Curve25519 ntor private key for rendezvous
 
 	// Configuration
 	config *ServiceConfig
@@ -102,6 +103,9 @@ type ServiceConfig struct {
 
 	// Directory to store persistent state
 	DataDirectory string
+
+	// TorKeyFormat 仅决定新建目录的身份格式，现有目录按文件内容识别。
+	TorKeyFormat bool
 
 	// Circuit builder for establishing introduction point circuits (optional)
 	// If nil, uses placeholder circuits for testing
@@ -175,6 +179,7 @@ func NewService(config *ServiceConfig, log *logger.Logger) (*Service, error) {
 
 	// Generate or load identity key
 	var privateKey ed25519.PrivateKey
+	var expandedIdentity *[64]byte
 	var publicKey ed25519.PublicKey
 	var ntorKey []byte
 	var persistence *ServicePersistence
@@ -203,59 +208,16 @@ func NewService(config *ServiceConfig, log *logger.Logger) (*Service, error) {
 			return nil, fmt.Errorf("failed to create persistence: %w", err)
 		}
 
-		if persistence.KeysExist() {
-			// Load existing keys
-			log.Info("Loading existing service keys from storage",
-				"directory", config.DataDirectory)
-
-			privateKey, err = persistence.LoadIdentityKey()
+		keys, err := persistence.serviceKeys(config.TorKeyFormat)
+		if err != nil {
+			return nil, fmt.Errorf("加载洋葱服务身份失败: %w", err)
+		}
+		privateKey, expandedIdentity, publicKey, ntorKey = keys.private, keys.expanded, keys.public, keys.ntor
+		if persistence.StateExists() {
+			loadedState, err = persistence.LoadState()
 			if err != nil {
-				return nil, fmt.Errorf("failed to load identity key: %w", err)
-			}
-
-			ntorKey, err = persistence.LoadNtorKey()
-			if err != nil {
-				return nil, fmt.Errorf("failed to load ntor key: %w", err)
-			}
-
-			publicKey = privateKey.Public().(ed25519.PublicKey)
-
-			// Try to load state if it exists
-			if persistence.StateExists() {
-				loadedState, err = persistence.LoadState()
-				if err != nil {
-					log.Warn("Failed to load service state, starting fresh", "error", err)
-					loadedState = nil
-				} else {
-					log.Info("Loaded service state from storage",
-						"last_publish", loadedState.LastDescriptorPublish,
-						"revision", loadedState.DescriptorRevision,
-						"intro_points_cached", len(loadedState.IntroPointCache))
-				}
-			}
-		} else {
-			// Generate new keys and save
-			log.Info("Generating new service keys",
-				"directory", config.DataDirectory)
-
-			publicKey, privateKey, err = ed25519.GenerateKey(rand.Reader)
-			if err != nil {
-				return nil, fmt.Errorf("failed to generate identity key: %w", err)
-			}
-
-			ntorKeyPair, err := crypto.GenerateNtorKeyPair()
-			if err != nil {
-				return nil, fmt.Errorf("failed to generate ntor key: %w", err)
-			}
-			ntorKey = ntorKeyPair.Private[:]
-
-			// Save keys to disk
-			if err := persistence.SaveIdentityKey(privateKey); err != nil {
-				return nil, fmt.Errorf("failed to save identity key: %w", err)
-			}
-
-			if err := persistence.SaveNtorKey(ntorKey); err != nil {
-				return nil, fmt.Errorf("failed to save ntor key: %w", err)
+				log.Warn("无法加载服务状态，将使用初始状态", "error", err)
+				loadedState = nil
 			}
 		}
 	} else {
@@ -312,6 +274,7 @@ func NewService(config *ServiceConfig, log *logger.Logger) (*Service, error) {
 
 	service := &Service{
 		identityKey:        privateKey,
+		expandedIdentity:   expandedIdentity,
 		publicKey:          publicKey,
 		address:            addr,
 		ntorKey:            ntorKey,
@@ -736,10 +699,20 @@ func (s *Service) signDescriptor(desc *Descriptor) error {
 		return fmt.Errorf("descriptor is nil")
 	}
 	period := GetTimePeriod(time.Now())
-	if len(desc.BlindedPubkey) != 32 {
-		desc.BlindedPubkey = ComputeBlindedPubkey(s.identityKey.Public().(ed25519.PublicKey), period)
+	pub := s.publicKey
+	if len(pub) == 0 && len(s.identityKey) == ed25519.PrivateKeySize {
+		pub = s.identityKey.Public().(ed25519.PublicKey)
 	}
-	blindedMat, err := DeriveBlindedSigningMaterial(s.identityKey, period)
+	if len(desc.BlindedPubkey) != 32 {
+		desc.BlindedPubkey = ComputeBlindedPubkey(pub, period)
+	}
+	var blindedMat *BlindedSigningMaterial
+	var err error
+	if s.expandedIdentity != nil {
+		blindedMat, err = deriveExpandedSigningMaterial(pub, s.expandedIdentity, period)
+	} else {
+		blindedMat, err = DeriveBlindedSigningMaterial(s.identityKey, period)
+	}
 	if err != nil {
 		return fmt.Errorf("blinded signing material: %w", err)
 	}
@@ -758,7 +731,7 @@ func (s *Service) signDescriptor(desc *Descriptor) error {
 	if err != nil {
 		return fmt.Errorf("encode intro plaintext: %w", err)
 	}
-	subcred := ComputeHSSubcredential(s.identityKey.Public().(ed25519.PublicKey), desc.BlindedPubkey)
+	subcred := ComputeHSSubcredential(pub, desc.BlindedPubkey)
 	superBlob, err := SealDescriptorLayers(desc.BlindedPubkey, subcred, desc.RevisionCounter, introPlain)
 	if err != nil {
 		return fmt.Errorf("seal layers: %w", err)

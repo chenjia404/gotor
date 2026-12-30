@@ -28,6 +28,7 @@ func (c *Client) startConfiguredOnionServices(ctx context.Context) error {
 		if !ok {
 			sc = &onion.ServiceConfig{
 				DataDirectory:      osvc.ServiceDir,
+				TorKeyFormat:       true,
 				Ports:              map[int]string{},
 				NumIntroPoints:     3,
 				PoWDefensesEnabled: osvc.PoWDefensesEnabled,

@@ -4,6 +4,7 @@
 package onion
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -85,6 +86,13 @@ func (sp *ServicePersistence) SaveIdentityKey(privateKey ed25519.PrivateKey) err
 	}
 
 	keyPath := filepath.Join(sp.dataDir, identityKeyFile)
+	current, err := sp.readOptional(identityKeyFile)
+	if err != nil {
+		return err
+	}
+	if current != nil && !bytes.HasPrefix(current, []byte("ed25519-v1:")) {
+		return fmt.Errorf("拒绝用旧版 Go 私钥覆盖官方格式或未知格式的身份")
+	}
 
 	// Create key file with secure format
 	// Format: "ed25519-v1:<hex-encoded-key>"
@@ -98,7 +106,7 @@ func (sp *ServicePersistence) SaveIdentityKey(privateKey ed25519.PrivateKey) err
 	return nil
 }
 
-// LoadIdentityKey loads the Ed25519 identity key from disk
+// LoadIdentityKey 只返回包含种子的旧版 Go 私钥。官方扩展私钥由 NewService 直接加载。
 func (sp *ServicePersistence) LoadIdentityKey() (ed25519.PrivateKey, error) {
 	keyPath := filepath.Join(sp.dataDir, identityKeyFile)
 
@@ -111,7 +119,14 @@ func (sp *ServicePersistence) LoadIdentityKey() (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("failed to read identity key: %w", err)
 	}
 
-	// Parse format "ed25519-v1:<hex-key>\n"
+	if err := privatefile.Check(keyPath); err != nil {
+		sp.logger.Warn("身份密钥文件权限异常", "error", err)
+	}
+	return decodeLegacyIdentity(data)
+}
+
+func decodeLegacyIdentity(data []byte) (ed25519.PrivateKey, error) {
+	// 仅旧版文件保留可导出的 Go 私钥种子。
 	keyStr := string(data)
 	if len(keyStr) < 12 || keyStr[:11] != "ed25519-v1:" {
 		return nil, fmt.Errorf("invalid key file format")
@@ -133,11 +148,9 @@ func (sp *ServicePersistence) LoadIdentityKey() (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("invalid key size: %d", len(privateKey))
 	}
 
-	if err := privatefile.Check(keyPath); err != nil {
-		sp.logger.Warn("身份密钥文件权限异常", "error", err)
+	if !bytes.Equal(ed25519.NewKeyFromSeed(privateKey[:ed25519.SeedSize]), privateKey) {
+		return nil, fmt.Errorf("旧版身份私钥内的公钥校验失败")
 	}
-
-	sp.logger.Info("Identity key loaded", "path", keyPath)
 	return ed25519.PrivateKey(privateKey), nil
 }
 
@@ -239,15 +252,17 @@ func (sp *ServicePersistence) LoadState() (*ServiceState, error) {
 	return &state, nil
 }
 
-// KeysExist checks if identity and ntor keys exist on disk
+// KeysExist 识别官方扩展身份或旧版身份加 ntor 文件，启动时仍须完整校验。
 func (sp *ServicePersistence) KeysExist() bool {
-	identityPath := filepath.Join(sp.dataDir, identityKeyFile)
-	ntorPath := filepath.Join(sp.dataDir, ntorKeyFile)
-
-	_, err1 := os.Stat(identityPath)
-	_, err2 := os.Stat(ntorPath)
-
-	return err1 == nil && err2 == nil
+	raw, err := sp.readOptional(identityKeyFile)
+	if err != nil || raw == nil {
+		return false
+	}
+	if bytes.HasPrefix(raw, []byte(secretTag)) {
+		return len(raw) == len(secretTag)+64
+	}
+	_, err = os.Stat(filepath.Join(sp.dataDir, ntorKeyFile))
+	return err == nil && bytes.HasPrefix(raw, []byte("ed25519-v1:"))
 }
 
 // StateExists checks if state file exists on disk
@@ -277,6 +292,9 @@ func (sp *ServicePersistence) ExportKeys() (identityKey ed25519.PrivateKey, ntor
 
 // ImportKeys imports keys from backup
 func (sp *ServicePersistence) ImportKeys(identityKey ed25519.PrivateKey, ntorKey []byte) error {
+	if len(ntorKey) != 32 {
+		return fmt.Errorf("导入的 ntor 密钥长度无效")
+	}
 	if err := sp.SaveIdentityKey(identityKey); err != nil {
 		return fmt.Errorf("failed to save identity key: %w", err)
 	}
