@@ -2,11 +2,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,17 +17,7 @@ import (
 
 // TestVersionFlag tests the -version flag
 func TestVersionFlag(t *testing.T) {
-	// Build a test binary
-	tmpDir := t.TempDir()
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
-	}
-
-	// Run with -version flag
-	cmd = exec.Command(binaryPath, "-version")
+	cmd := exec.Command(buildClientBinary(t), "-version")
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 
@@ -43,16 +36,7 @@ func TestVersionFlag(t *testing.T) {
 
 // TestInvalidConfigFile tests behavior with invalid config file
 func TestInvalidConfigFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
-	}
-
-	// Run with non-existent config file
-	cmd = exec.Command(binaryPath, "-config", "/nonexistent/config.torrc")
+	cmd := exec.Command(buildClientBinary(t), "-config", "/nonexistent/config.torrc")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -69,16 +53,7 @@ func TestInvalidConfigFile(t *testing.T) {
 
 // TestInvalidLogLevel tests behavior with invalid log level
 func TestInvalidLogLevel(t *testing.T) {
-	tmpDir := t.TempDir()
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
-	}
-
-	// Run with invalid log level
-	cmd = exec.Command(binaryPath, "-log-level", "invalid")
+	cmd := exec.Command(buildClientBinary(t), "-log-level", "invalid")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -186,211 +161,93 @@ func TestVersionVariable(t *testing.T) {
 	}
 }
 
-// TestValidConfigFile tests behavior with a valid config file
+// buildClientBinary 在 Windows 上要显式指定扩展名，否则无法通过 os/exec 启动。
+func buildClientBinary(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tor-client-test")
+	if runtime.GOOS == "windows" {
+		path += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", path, ".").CombinedOutput(); err != nil {
+		t.Fatalf("构建客户端失败 %v %s", err, out)
+	}
+	return path
+}
+
+// startOfflineClient 等待真实初始化完成，避免按固定时长猜测启动结果。
+func startOfflineClient(t *testing.T, path string, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		line := scanner.Text()
+		output.WriteString(line + "\n")
+		if strings.HasPrefix(line, "DisableNetwork 1：") {
+			cancel()
+			_ = cmd.Wait()
+			return output.String()
+		}
+	}
+	err = cmd.Wait()
+	t.Fatalf("客户端未完成离线初始化 %v %s %s", err, output.String(), stderr.String())
+	return ""
+}
+
 func TestValidConfigFile(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	// Create a minimal valid config file
-	configPath := filepath.Join(tmpDir, "test.torrc")
-	configContent := `# Test configuration
-SocksPort 9050
-ControlPort 9051
-DataDirectory ` + tmpDir + `/tor-data
-`
-	if err := os.WriteFile(configPath, []byte(configContent), 0o644); err != nil {
-		t.Fatalf("Failed to create test config file: %v", err)
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "test.torrc")
+	if err := os.WriteFile(configPath, []byte("DisableNetwork 1\nSocksPort 0\nControlPort 0\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-
-	// Build a test binary
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
-	}
-
-	// Run with valid config file, but kill after short time
-	cmd = exec.Command(binaryPath, "-config", configPath)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Failed to start with valid config: %v", err)
-	}
-
-	// Give it a moment to start
-	time.Sleep(500 * time.Millisecond)
-
-	// Kill the process
-	if err := cmd.Process.Kill(); err != nil {
-		t.Logf("Warning: Failed to kill process: %v", err)
-	}
-
-	// Wait for process to exit
-	cmd.Wait()
+	startOfflineClient(t, buildClientBinary(t), "-config", configPath, "-data-dir", dir)
 }
 
-// TestZeroConfigMode tests that zero-config mode works
 func TestZeroConfigMode(t *testing.T) {
-	tmpDir := t.TempDir()
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
-	}
-
-	// Run in zero-config mode (no flags)
-	cmd = exec.Command(binaryPath)
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-
-	// Start the process
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Failed to start in zero-config mode: %v", err)
-	}
-
-	// Give it a moment to initialize
-	time.Sleep(500 * time.Millisecond)
-
-	// Kill the process
-	if err := cmd.Process.Kill(); err != nil {
-		t.Logf("Warning: Failed to kill process: %v", err)
-	}
-
-	// Wait for process to exit
-	cmd.Wait()
-
-	output := stdout.String()
-	if !strings.Contains(output, "Using zero-configuration mode") {
-		t.Logf("Output did not contain zero-config message (may have not output yet): %s", output)
+	out := startOfflineClient(t, buildClientBinary(t), "-disable-network", "-data-dir", t.TempDir())
+	if !strings.Contains(out, "Using zero-configuration mode") || strings.Contains(out, "Connected to Tor network") {
+		t.Fatalf("零配置模式状态错误 %s", out)
 	}
 }
 
-// TestCustomPorts tests setting custom ports via flags
 func TestCustomPorts(t *testing.T) {
-	tmpDir := t.TempDir()
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
+	out := startOfflineClient(t, buildClientBinary(t), "-disable-network", "-data-dir", t.TempDir(), "-socks-port", "19050", "-control-port", "19051")
+	if !strings.Contains(out, "socks_port=19050") || !strings.Contains(out, "control_port=19051") {
+		t.Fatal(out)
 	}
-
-	// Run with custom ports
-	cmd = exec.Command(binaryPath, "-socks-port", "19050", "-control-port", "19051")
-
-	// Start the process
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Failed to start with custom ports: %v", err)
-	}
-
-	// Give it a moment to initialize
-	time.Sleep(500 * time.Millisecond)
-
-	// Kill the process
-	if err := cmd.Process.Kill(); err != nil {
-		t.Logf("Warning: Failed to kill process: %v", err)
-	}
-
-	// Wait for process to exit
-	cmd.Wait()
 }
 
-// TestMetricsPortFlag tests the metrics port flag
 func TestMetricsPortFlag(t *testing.T) {
-	tmpDir := t.TempDir()
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
+	out := startOfflineClient(t, buildClientBinary(t), "-disable-network", "-data-dir", t.TempDir(), "-metrics-port", "19052")
+	if !strings.Contains(out, "metrics_port=19052") {
+		t.Fatal(out)
 	}
-
-	// Run with metrics port
-	cmd = exec.Command(binaryPath, "-metrics-port", "19052")
-
-	// Start the process
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Failed to start with metrics port: %v", err)
-	}
-
-	// Give it a moment to initialize
-	time.Sleep(500 * time.Millisecond)
-
-	// Kill the process
-	if err := cmd.Process.Kill(); err != nil {
-		t.Logf("Warning: Failed to kill process: %v", err)
-	}
-
-	// Wait for process to exit
-	cmd.Wait()
 }
 
-// TestDataDirFlag tests the data directory flag
 func TestDataDirFlag(t *testing.T) {
-	tmpDir := t.TempDir()
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-	customDataDir := filepath.Join(tmpDir, "custom-tor-data")
-
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
-	}
-
-	// Run with custom data directory
-	cmd = exec.Command(binaryPath, "-data-dir", customDataDir)
-
-	// Start the process
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Failed to start with custom data dir: %v", err)
-	}
-
-	// AUDIT-005: Give more time for initialization and data directory creation
-	// The process needs to initialize client, create data directory, etc.
-	time.Sleep(1000 * time.Millisecond)
-
-	// Kill the process
-	if err := cmd.Process.Kill(); err != nil {
-		t.Logf("Warning: Failed to kill process: %v", err)
-	}
-
-	// Wait for process to exit
-	cmd.Wait()
-
-	// Verify data directory was created
-	if _, err := os.Stat(customDataDir); os.IsNotExist(err) {
-		t.Errorf("Custom data directory was not created: %s", customDataDir)
+	dir := filepath.Join(t.TempDir(), "custom-tor-data")
+	startOfflineClient(t, buildClientBinary(t), "-disable-network", "-data-dir", dir)
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		t.Fatalf("未创建指定的数据目录 %s %v", dir, err)
 	}
 }
 
-// TestAllLogLevels tests all valid log levels
 func TestAllLogLevels(t *testing.T) {
-	logLevels := []string{"debug", "info", "warn", "error"}
-
-	tmpDir := t.TempDir()
-	binaryPath := filepath.Join(tmpDir, "tor-client-test")
-
-	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to build test binary: %v", err)
-	}
-
-	for _, level := range logLevels {
+	path := buildClientBinary(t)
+	for _, level := range []string{"debug", "info", "warn", "error"} {
 		t.Run(level, func(t *testing.T) {
-			cmd := exec.Command(binaryPath, "-log-level", level)
-
-			// Start the process
-			if err := cmd.Start(); err != nil {
-				t.Fatalf("Failed to start with log level %s: %v", level, err)
-			}
-
-			// Give it a moment to initialize
-			time.Sleep(300 * time.Millisecond)
-
-			// Kill the process
-			if err := cmd.Process.Kill(); err != nil {
-				t.Logf("Warning: Failed to kill process: %v", err)
-			}
-
-			// Wait for process to exit
-			cmd.Wait()
+			startOfflineClient(t, path, "-disable-network", "-data-dir", t.TempDir(), "-log-level", level)
 		})
 	}
 }

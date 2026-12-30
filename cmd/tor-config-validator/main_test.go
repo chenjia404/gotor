@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -15,6 +16,9 @@ func buildTestBinary(t *testing.T) string {
 	t.Helper()
 	tmpDir := t.TempDir()
 	binaryPath := filepath.Join(tmpDir, "tor-config-validator-test")
+	if runtime.GOOS == "windows" {
+		binaryPath += ".exe"
+	}
 
 	cmd := exec.Command("go", "build", "-o", binaryPath, ".")
 	if err := cmd.Run(); err != nil {

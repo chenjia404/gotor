@@ -29,6 +29,7 @@ func main() {
 	dataDir := flag.String("data-dir", "", "Data directory for persistent state (default: auto-detect)")
 	logLevel := flag.String("log-level", "info", "Log level (debug, info, warn, error)")
 	showVersion := flag.Bool("version", false, "Show version information")
+	disableNetwork := flag.Bool("disable-network", false, "只启动本地监听，禁止获取共识和建立电路")
 	flag.Parse()
 
 	if *showVersion {
@@ -69,6 +70,10 @@ func main() {
 	}
 	if *logLevel != "" {
 		cfg.LogLevel = *logLevel
+	}
+
+	if *disableNetwork {
+		cfg.DisableNetwork = true
 	}
 
 	// Validate configuration
@@ -122,9 +127,10 @@ func run(ctx context.Context, cfg *config.Config, log *logger.Logger) error {
 		return fmt.Errorf("failed to create Tor client: %w", err)
 	}
 
-	// Display bootstrapping message
-	log.Info("Bootstrapping Tor network connection...")
-	log.Info("This may take up to 90 seconds on first run (consensus download + circuits)")
+	if !cfg.DisableNetwork {
+		log.Info("Bootstrapping Tor network connection...")
+		log.Info("This may take up to 90 seconds on first run (consensus download + circuits)")
+	}
 
 	// Start the client
 	startTime := time.Now()
@@ -133,25 +139,22 @@ func run(ctx context.Context, cfg *config.Config, log *logger.Logger) error {
 	}
 	bootstrapDuration := time.Since(startTime)
 
-	// Display success status
-	stats := torClient.GetStats()
-	log.Info("✓ Connected to Tor network",
-		"bootstrap_time", bootstrapDuration.Round(time.Second),
-		"active_circuits", stats.ActiveCircuits)
-	log.Info("✓ SOCKS proxy available",
-		"address", fmt.Sprintf("127.0.0.1:%d", stats.SocksPort),
-		"url", fmt.Sprintf("socks5://127.0.0.1:%d", stats.SocksPort))
-	if cfg.EnableMetrics && cfg.MetricsPort > 0 {
-		log.Info("✓ HTTP metrics available",
-			"url", fmt.Sprintf("http://127.0.0.1:%d/", cfg.MetricsPort))
+	if cfg.DisableNetwork {
+		fmt.Println("DisableNetwork 1：已完成本地初始化，未连接 Tor 网络")
+	} else {
+		stats := torClient.GetStats()
+		log.Info("✓ Connected to Tor network",
+			"bootstrap_time", bootstrapDuration.Round(time.Second),
+			"active_circuits", stats.ActiveCircuits)
+		log.Info("✓ SOCKS proxy available",
+			"address", fmt.Sprintf("127.0.0.1:%d", stats.SocksPort),
+			"url", fmt.Sprintf("socks5://127.0.0.1:%d", stats.SocksPort))
+		if cfg.EnableMetrics && cfg.MetricsPort > 0 {
+			log.Info("✓ HTTP metrics available",
+				"url", fmt.Sprintf("http://127.0.0.1:%d/", cfg.MetricsPort))
+		}
+		fmt.Printf("示例：curl --socks5-hostname 127.0.0.1:%d https://check.torproject.org\n", stats.SocksPort)
 	}
-	log.Info("Configure your application to use the SOCKS5 proxy for anonymous connections")
-
-	// Example usage instructions
-	fmt.Println()
-	fmt.Println("Example: Test with curl")
-	fmt.Printf("  curl --socks5 127.0.0.1:%d https://check.torproject.org\n", stats.SocksPort)
-	fmt.Println()
 
 	// Set up signal handling for graceful shutdown
 	sigChan := make(chan os.Signal, 1)
