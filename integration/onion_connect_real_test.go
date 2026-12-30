@@ -115,7 +115,7 @@ func TestRealOnionConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer circ.ReleaseStreamID(sid)
-	if err := circ.OpenStream(ctx, sid, "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion", 80); err != nil {
+	if err := circ.OpenStream(ctx, sid, "", 80); err != nil {
 		t.Logf("RELAY_BEGIN on rendezvous: %v", err)
 		t.Skip("rendezvous+hs-ntor OK; RELAY_BEGIN/CONNECTED pending crypto/path debug: " + err.Error())
 	}

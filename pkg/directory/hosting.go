@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// HostingRelays 为一次托管构造独立的中继快照。普通浏览只按需取少数节点，
+// HostingRelays 为一次洋葱服务访问或托管构造独立的中继快照。普通浏览只按需取少数节点，
 // 建立服务目录环则需要共识中的 HSDir 身份，不能只看之前选中过的几跳。
 func (c *Client) HostingRelays(ctx context.Context) ([]*Relay, error) {
 	c.mu.Lock()
@@ -27,7 +27,7 @@ func (c *Client) HostingRelays(ctx context.Context) ([]*Relay, error) {
 	}
 	doc := c.VerifiedMicroConsensus()
 	if doc == "" {
-		return nil, fmt.Errorf("托管服务缺少已验签共识")
+		return nil, fmt.Errorf("洋葱服务缺少已验签共识")
 	}
 	all, err := c.parseConsensus(strings.NewReader(doc))
 	if err != nil {
@@ -40,7 +40,7 @@ func (c *Client) HostingRelays(ctx context.Context) ([]*Relay, error) {
 			continue
 		}
 		relays = append(relays, r)
-		if r.HasFlag("HSDir") && r.MicrodescDigest != "" {
+		if r.HasFlag("HSDir") {
 			dirs = append(dirs, r)
 		}
 	}
@@ -57,6 +57,9 @@ func (c *Client) HostingRelays(ctx context.Context) ([]*Relay, error) {
 		if !r.HasExtendKeys() {
 			return nil, fmt.Errorf("服务目录环缺少已验证的中继身份")
 		}
+	}
+	if doc != c.VerifiedMicroConsensus() {
+		return nil, fmt.Errorf("补齐洋葱服务目录期间共识已更新，请重试")
 	}
 	return relays, nil
 }

@@ -164,6 +164,7 @@ type Server struct {
 	streamMgr         *stream.Manager           // Stream manager for multiplexing
 	isolationEnforcer *stream.IsolationEnforcer // Stream isolation enforcement (ROADMAP 2.2)
 	onionClient       *onion.Client
+	onionSession      func(context.Context) (*onion.Client, error)
 	logger            *logger.Logger
 	config            *Config // SEC-L006: Configurable server settings
 	mu                sync.Mutex
@@ -335,43 +336,51 @@ func (s *Server) SetOnionNetwork(
 	if s == nil || s.onionClient == nil {
 		return
 	}
-	hsdirs := onion.HSDirectoriesFromRelays(relays)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.onionRelays = relays
-	s.mu.Unlock()
-	s.onionClient.UpdateHSDirs(hsdirs)
-	s.onionClient.SetNetworkRelays(relays)
-	if dirClient != nil {
-		identities := dirClient.HydrateRelayMicrodescs(relays)
-		s.logger.Info("HSDir identities from microdesc cache",
-			"with_ed25519", identities,
-			"relays", len(relays))
-		cur, prev := dirClient.SharedRandomValues()
-		s.onionClient.SetSharedRandom(cur, prev)
-		params := dirClient.LastConsensusParams()
-		s.onionClient.SetHSDirRingParams(onion.HSDirRingParamsFromConsensus(params))
-		s.onionClient.SetFlowControlConfig(
-			params["cc_alg"],
-			circuit.ConsensusSendmeInc(params),
-			circuit.CCParamsOnionFromConsensus(params),
-		)
+	vanguards, guards := s.onionVanguards, s.onionGuards
+	// 普通出口连接不需要服务目录。首次访问洋葱服务时才补齐目录环，
+	// 每次拨号使用独立快照，避免修改普通选路器正在读取的中继。
+	s.onionSession = func(ctx context.Context) (*onion.Client, error) {
+		nodes := relays
+		if dirClient != nil {
+			var err error
+			nodes, err = dirClient.HostingRelays(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
+		client := s.onionClient.NewSession()
+		client.UpdateHSDirs(onion.HSDirectoriesFromRelays(nodes))
+		client.SetNetworkRelays(nodes)
+		if dirClient != nil {
+			cur, prev := dirClient.SharedRandomValues()
+			client.SetSharedRandom(cur, prev)
+			params := dirClient.LastConsensusParams()
+			client.SetHSDirRingParams(onion.HSDirRingParamsFromConsensus(params))
+			client.SetFlowControlConfig(
+				params["cc_alg"],
+				circuit.ConsensusSendmeInc(params),
+				circuit.CCParamsOnionFromConsensus(params),
+			)
+		}
+		if builder != nil {
+			begindir := onion.NewBegindirFetcher(builder, s.logger)
+			begindir.SetRelays(nodes)
+			begindir.SetVanguards(vanguards, guards)
+			adapter := onion.NewCircuitAdapter(builder, mgr, nodes, s.logger)
+			adapter.SetVanguards(vanguards, guards)
+			if dirClient != nil {
+				begindir.SetMicrodescLoader(dirClient)
+				adapter.SetMicrodescLoader(dirClient)
+			}
+			client.SetBegindir(begindir)
+			client.SetCircuitBuilder(adapter)
+			client.SetCellSender(adapter)
+		}
+		return client, nil
 	}
-	if builder != nil {
-		begindir := onion.NewBegindirFetcher(builder, s.logger)
-		begindir.SetRelays(relays)
-		begindir.SetVanguards(s.onionVanguards, s.onionGuards)
-		begindir.SetMicrodescLoader(dirClient)
-		s.onionClient.SetBegindir(begindir)
-		adapter := onion.NewCircuitAdapter(builder, mgr, relays, s.logger)
-		adapter.SetVanguards(s.onionVanguards, s.onionGuards)
-		adapter.SetMicrodescLoader(dirClient)
-		s.onionClient.SetCircuitBuilder(adapter)
-		s.onionClient.SetCellSender(adapter)
-	}
-	s.logger.Info("Onion network configured",
-		"hsdirs", len(hsdirs),
-		"relays", len(relays),
-		"vanguards_lite", s.onionVanguards != nil)
 }
 
 // SetOnionPathDefense 注入 vanguards-lite 与入口 Guard 持久化（须在 SetOnionNetwork 之前或同时调用）。

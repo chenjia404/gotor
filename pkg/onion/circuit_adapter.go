@@ -75,6 +75,17 @@ func (a *CircuitAdapter) BuildCircuitToRelay(ctx context.Context, target *HSDire
 		return 0, fmt.Errorf("circuit adapter not configured")
 	}
 	exit := a.resolveTarget(target)
+	// 介绍点不一定也是 HSDir。共识中只有摘要时，建路前先补齐对应微描述符。
+	if exit != nil && !exit.HasExtendKeys() && exit.MicrodescDigest != "" {
+		a.mu.RLock()
+		keys := a.keys
+		a.mu.RUnlock()
+		if keys != nil {
+			if err := keys.FetchMicrodescriptorsFor(ctx, []*directory.Relay{exit}); err != nil {
+				return 0, fmt.Errorf("补齐会合或介绍点资料失败: %w", err)
+			}
+		}
+	}
 	if exit == nil || !exit.HasExtendKeys() {
 		return 0, fmt.Errorf("target relay missing extend keys")
 	}
@@ -252,4 +263,29 @@ func (a *CircuitAdapter) InstallHSHop(circuitID uint32, keyMaterial []byte) erro
 // GetCircuit 返回本地缓存的电路。
 func (a *CircuitAdapter) GetCircuit(id uint32) *circuit.Circuit {
 	return a.lookup(id)
+}
+
+// ReleaseSessionCircuits 在独立拨号结束后释放介绍点和未完成的会合电路。
+// 成功时保留交给应用的电路，传入 0 则全部释放。不要用于多个拨号共享的适配器。
+func (c *Client) ReleaseSessionCircuits(keep uint32) {
+	a, ok := c.circuitBuilder.(*CircuitAdapter)
+	if !ok {
+		return
+	}
+	a.mu.Lock()
+	circs := a.circs
+	a.circs = make(map[uint32]*circuit.Circuit)
+	a.mu.Unlock()
+	for id, circ := range circs {
+		if id == keep {
+			continue
+		}
+		if a.manager != nil {
+			if current, err := a.manager.GetCircuit(id); err == nil && current == circ {
+				_ = a.manager.CloseCircuit(id)
+				continue
+			}
+		}
+		circ.Close()
+	}
 }

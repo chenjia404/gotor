@@ -388,6 +388,15 @@ func NewClient(log *logger.Logger) *Client {
 	}
 }
 
+// NewSession 复用授权和描述符缓存，但不共享会合状态、中继对象和电路适配器。
+func (c *Client) NewSession() *Client {
+	session := NewClient(c.logger)
+	session.cache = c.cache
+	session.authStore = c.authStore
+	session.AfterIntroduce1 = c.AfterIntroduce1
+	return session
+}
+
 // SetFlowControlConfig 注入共识拥塞控制参数，供 INTRODUCE CC 协商与会合窗使用。
 func (c *Client) SetFlowControlConfig(ccAlg, sendmeInc int, onionParams circuit.CCParams) {
 	if c == nil {

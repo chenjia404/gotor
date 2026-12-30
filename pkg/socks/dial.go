@@ -35,17 +35,36 @@ func (s *Server) dialOnion(ctx context.Context, host string, port uint16) (net.C
 	if err != nil {
 		return nil, fmt.Errorf("invalid onion address: %w", err)
 	}
-	circuitID, err := s.onionClient.ConnectToOnionService(ctx, addr)
+	s.mu.Lock()
+	session := s.onionSession
+	s.mu.Unlock()
+	client := s.onionClient
+	if session != nil {
+		client, err = session(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	circuitID, err := client.ConnectToOnionService(ctx, addr)
 	if err != nil {
+		if session != nil {
+			client.ReleaseSessionCircuits(0)
+		}
 		return nil, err
+	}
+	if session != nil {
+		client.ReleaseSessionCircuits(circuitID)
 	}
 	circ, err := s.circuitMgr.GetCircuit(circuitID)
 	if err != nil {
 		return nil, fmt.Errorf("rendezvous circuit %d: %w", circuitID, err)
 	}
 	// 会合电路已选定服务，BEGIN 只发送冒号和端口，不携带洋葱地址。
-	sc, err := circuit.OpenStreamConn(ctx, circ, "", port, nil)
+	// 本次拨号独占会合电路，端口拒绝或应用关闭后都不再复用。
+	release := func() { _ = s.circuitMgr.CloseCircuit(circuitID) }
+	sc, err := circuit.OpenStreamConn(ctx, circ, "", port, release)
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("RELAY_BEGIN to onion: %w", err)
 	}
 	s.trackDialStream(sc, circ.ID, host, port)

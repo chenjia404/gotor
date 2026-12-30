@@ -8,8 +8,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opd-ai/go-tor/pkg/directory"
 	"github.com/opd-ai/go-tor/pkg/logger"
 )
+
+func TestOnionSessionNeedsVerifiedDirectory(t *testing.T) {
+	s := NewServer("127.0.0.1:0", nil, nil)
+	s.SetOnionNetwork([]*directory.Relay{{Nickname: "partial"}}, nil, nil, directory.NewClient(nil))
+	if _, err := s.onionSession(t.Context()); err == nil {
+		t.Fatal("缺少验签共识时仍使用不完整的节点列表")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.onionSession(ctx); err != context.Canceled {
+		t.Fatal("目录准备未响应取消")
+	}
+}
 
 // 通过本机连接检查 SOCKS 应答时序，拨号回调在收到放行信号之前不返回。
 func TestOnionConnectReply(t *testing.T) {

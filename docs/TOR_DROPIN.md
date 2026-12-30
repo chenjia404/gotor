@@ -62,6 +62,10 @@ gotor --version                   # Tor version 0.4.9.11 (gotor).
 
 ### 洋葱服务连接
 
+第一次拨号时按已验签共识补齐服务目录身份，后续连接复用缓存。每次拨号使用独立的中继快照和会合状态。缺少共识或目录身份时终止本次连接。连接成功后释放介绍点电路，应用关闭后释放独占的会合电路。
+
+设置 `TOR_INTEGRATION_TEST=1` 后运行 `go test -tags=integration -count=1 -timeout=7m -v ./integration -run '^TestRealControlledOnion$'`，可从空数据目录启动外部程序，使用 SOCKS 访问 Tor Project 的公开洋葱站点。可通过 `GOTOR_TEST_BINARY` 指定本地二进制的绝对路径。该测试不发布服务，不跟随 HTTP 重定向。
+
 SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流规范](https://spec.torproject.org/rend-spec/managing-streams.html)，会合电路上的 `BEGIN` 只携带以冒号开头的虚拟端口。服务端接通后端后回复空载荷的 `CONNECTED`，此时 SOCKS 才向应用报告连接成功。服务端拒绝请求并保留电路时统一回复 `END DONE`，不向对端区分端口未映射和本地连接失败。流数超限按前述配置处理。
 
 ### 控制器接入
