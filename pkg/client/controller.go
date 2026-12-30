@@ -16,12 +16,13 @@ import (
 // 控制口、目录锁、PID 和地址映射归宿主所有。每次启用网络都创建独立实例，
 // 禁用时等旧实例完全停止，避免下一次启用复用旧电路或已取消的上下文。
 type networkController struct {
-	host    *Client
-	ctx     context.Context
-	op      sync.Mutex
-	cfgMu   sync.RWMutex
-	closed  bool
-	current atomic.Pointer[networkInstance]
+	host     *Client
+	ctx      context.Context
+	op       sync.Mutex
+	cfgMu    sync.RWMutex
+	settings *config.Config // 最新已提交的配置，不修改启动时传入的对象
+	closed   bool
+	current  atomic.Pointer[networkInstance]
 }
 
 type networkInstance struct {
@@ -35,7 +36,7 @@ func (c *Client) StartControlled(ctx context.Context) error {
 	if !c.config.ControlEnabled() || (c.config.ORPort != 0 && !c.config.ClientOnly) {
 		return fmt.Errorf("动态网络控制要求启用控制口并使用客户端模式")
 	}
-	c.controller = &networkController{host: c}
+	c.controller = &networkController{host: c, settings: c.config.Clone()}
 	return c.Start(ctx)
 }
 
@@ -65,8 +66,8 @@ func (s *networkController) start(ctx context.Context) error {
 	if err := s.host.controlServer.Start(); err != nil {
 		return fmt.Errorf("启动控制口失败: %w", err)
 	}
-	if !s.host.config.DisableNetwork {
-		return s.enableLocked()
+	if !s.settings.DisableNetwork {
+		return s.enableLocked(s.settings)
 	}
 	return nil
 }
@@ -78,19 +79,6 @@ func (s *networkController) close() {
 	s.disableLocked()
 }
 
-func (s *networkController) setDisabled(disabled bool) error {
-	s.op.Lock()
-	defer s.op.Unlock()
-	if s.closed || s.ctx.Err() != nil {
-		return fmt.Errorf("客户端正在退出")
-	}
-	if disabled {
-		s.disableLocked()
-		return nil
-	}
-	return s.enableLocked()
-}
-
 func (s *networkController) disableLocked() {
 	if n := s.current.Swap(nil); n != nil {
 		n.client.cancel()
@@ -99,11 +87,11 @@ func (s *networkController) disableLocked() {
 	s.host.controlServer.ResetBootstrap()
 }
 
-func (s *networkController) enableLocked() error {
+func (s *networkController) enableLocked(settings *config.Config) error {
 	if s.current.Load() != nil {
 		return nil
 	}
-	cfg := s.host.config.Clone()
+	cfg := settings.Clone()
 	if cfg.UseBridges {
 		return fmt.Errorf("尚未接通网桥传输，禁止回退为直连")
 	}
@@ -220,7 +208,7 @@ func (s *networkController) stats() Stats {
 			}
 		}
 	}
-	cfg := *s.host.config
+	cfg := *s.settings
 	cfg.DisableNetwork = n == nil
 	base.ConfigText = config.DumpConfig(&cfg, "short")
 	return base

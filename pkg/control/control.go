@@ -455,6 +455,12 @@ func (s *Server) handleCommand(conn *connection, line string) {
 	// 参数可能包含控制口令、Cookie 或私有地址。
 	s.logger.Debug("收到控制命令", "command", cmd)
 	args := parts[1:]
+	if cmd == "GETCONF" || cmd == "SETCONF" || cmd == "RESETCONF" {
+		if provider, ok := s.clientGetter.GetConfig().(BatchConfigProvider); ok {
+			s.handleConfigBatch(conn, provider, cmd, strings.TrimSpace(line)[len(parts[0]):])
+			return
+		}
+	}
 
 	switch cmd {
 	case "AUTHENTICATE":

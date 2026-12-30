@@ -84,7 +84,11 @@ SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流
 
 按昵称查找只接受唯一匹配。客户端按需下载建路所需的文档，`md/all` 的数量通常少于 `ns/all`。启用 `AvoidDiskWrites` 时仍可查询内存中的微描述符。
 
-客户端命令行启用控制口后，先接受认证，再异步获取和校验共识。`DisableNetwork 1` 启动时只开放控制口。单独发送 `SETCONF DisableNetwork=0` 绑定 SOCKS 并启动网络，发送 `SETCONF DisableNetwork=1` 取消目录请求、释放代理监听和电路。再次启用时复用控制口和地址映射。其他可写设置需在禁用网络时修改。尚不能通过网桥启动，启用 `UseBridges` 时会拒绝直连。
+客户端命令行启用控制口后，先接受认证，再异步获取和校验共识。`DisableNetwork 1` 启动时只开放控制口。发送 `SETCONF DisableNetwork=0` 绑定 SOCKS 并启动网络，发送 `SETCONF DisableNetwork=1` 取消目录请求、释放代理监听和电路。再次启用时复用控制口和地址映射。尚不能通过网桥启动，启用 `UseBridges` 时会拒绝直连。
+
+受控客户端按 [Tor 配置命令](https://spec.torproject.org/control-spec/commands.html) 处理 `GETCONF`、`SETCONF` 和 `RESETCONF`。批量写入先校验整条命令。未知键返回 552，参数解析失败返回 512，选项值格式错误返回 513，配置冲突或绑定失败返回 553，失败时保留原配置。用 `RESETCONF MaxCircuitDirtiness` 恢复默认值。时长支持秒数和带单位的值，例如 `MaxCircuitDirtiness="12 minutes"`，查询返回秒数。
+
+启动前可用 `SETCONF SocksPort=auto SafeSocks=1 DisableNetwork=0` 一起设置代理端口和策略并联网。在线时可用 `SETCONF DisableNetwork=1 SocksPort=0` 关闭网络并为下次启动禁用 SOCKS。动态修改仅支持单个 TCP SOCKS 监听，不能在线直接切换端口，库扩展选项需和网络开关分开设置。命令成功表示同步校验和监听成功，建路结果仍需查看启动进度。
 
 `GETINFO status/bootstrap-phase` 和 `SETEVENTS STATUS_CLIENT` 提供启动进度。请求共识期间为 20，取得目录信息后为 75，至少一条通用电路开放后才报告 100。目录暂时不可用时会退避重试。Go 库通过 `StartControlled` 采用该模式，原有 `Start` 保留同步初始化行为。
 

@@ -1540,6 +1540,9 @@ func (a *clientStatsAdapter) GetStats() control.StatsProvider {
 }
 
 func (a *clientStatsAdapter) GetConfig() control.ConfigProvider {
+	if ctl := a.client.controller; ctl != nil {
+		return ctl
+	}
 	return &clientConfigProvider{client: a.client}
 }
 
@@ -1550,10 +1553,12 @@ type clientConfigProvider struct {
 
 func (p *clientConfigProvider) GetConfigValue(key string) (string, bool) {
 	if ctl := p.client.controller; ctl != nil {
-		ctl.cfgMu.RLock()
-		defer ctl.cfgMu.RUnlock()
+		return ctl.GetConfigValue(key)
 	}
-	cfg := p.client.config
+	return configValue(p.client.config, key)
+}
+
+func configValue(cfg *config.Config, key string) (string, bool) {
 	if cfg == nil {
 		return "", false
 	}
@@ -1587,9 +1592,6 @@ func (p *clientConfigProvider) GetConfigValue(key string) (string, bool) {
 	case "VirtualAddrNetworkIPv6":
 		return cfg.VirtualAddrNetworkIPv6, true
 	case "DisableNetwork":
-		if p.client.controller != nil {
-			return boolStr(p.client.controller.current.Load() == nil), true
-		}
 		return boolStr(cfg.DisableNetwork), true
 	case "ClientOnly":
 		return boolStr(cfg.ClientOnly), true
@@ -1813,24 +1815,12 @@ func (p *clientConfigProvider) GetConfigValue(key string) (string, bool) {
 
 func (p *clientConfigProvider) SetConfigValue(key, value string) error {
 	if ctl := p.client.controller; ctl != nil {
-		if key == "DisableNetwork" {
-			switch value {
-			case "0", "1":
-				return ctl.setDisabled(value == "1")
-			default:
-				return fmt.Errorf("DisableNetwork 必须为 0 或 1")
-			}
-		}
-		// 运行中的实例持有独立配置，不能只改宿主就应答成功。
-		ctl.op.Lock()
-		defer ctl.op.Unlock()
-		if ctl.current.Load() != nil {
-			return fmt.Errorf("请先禁用网络再修改该配置")
-		}
-		ctl.cfgMu.Lock()
-		defer ctl.cfgMu.Unlock()
+		return ctl.SetConfigValue(key, value)
 	}
-	cfg := p.client.config
+	return setConfigValue(p.client.config, key, value)
+}
+
+func setConfigValue(cfg *config.Config, key, value string) error {
 	if cfg == nil {
 		return fmt.Errorf("configuration not available")
 	}

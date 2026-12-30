@@ -149,6 +149,7 @@ func testControllerDiscovery(t *testing.T, exe string) {
 		t.Fatalf("离线控制状态不匹配 %v %v", info, err)
 	}
 	const unknown = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	checkControllerConfig(t, proc.Control)
 	for _, cmd := range []string{"USEFEATURE", "USEFEATURE extended_events VERBOSE_NAMES", "SETEVENTS HS_DESC EXTENDED", "SETEVENTS"} {
 		if _, err := proc.Control.SendRequest("%s", cmd); err != nil {
 			t.Fatalf("协议特性协商失败 %s %v", cmd, err)
