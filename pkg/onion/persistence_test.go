@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opd-ai/go-tor/internal/privatefile"
 	"github.com/opd-ai/go-tor/pkg/crypto"
 )
 
@@ -33,14 +34,8 @@ func TestServicePersistence_SaveLoadIdentityKey(t *testing.T) {
 
 	// Verify file exists with correct permissions
 	keyPath := filepath.Join(tempDir, identityKeyFile)
-	info, err := os.Stat(keyPath)
-	if err != nil {
-		t.Fatalf("Key file not found: %v", err)
-	}
-
-	if info.Mode().Perm() != keyFilePerms {
-		t.Errorf("Incorrect key file permissions: got %o, want %o",
-			info.Mode().Perm(), keyFilePerms)
+	if err := privatefile.Check(keyPath); err != nil {
+		t.Fatalf("身份密钥文件权限错误: %v", err)
 	}
 
 	// Load key

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opd-ai/go-tor/internal/privatefile"
 	"github.com/opd-ai/go-tor/pkg/addrmap"
 	"github.com/opd-ai/go-tor/pkg/config"
 	"github.com/opd-ai/go-tor/pkg/logger"
@@ -263,7 +264,7 @@ func (s *Server) ensureCookieFile() error {
 	if _, err := rand.Read(cookie); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, cookie, 0o600); err != nil {
+	if err := privatefile.Replace(path, cookie); err != nil {
 		return err
 	}
 	s.cookieBytes = cookie

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/opd-ai/go-tor/internal/privatefile"
 	"github.com/opd-ai/go-tor/pkg/crypto"
 	"github.com/opd-ai/go-tor/pkg/logger"
 )
@@ -23,9 +24,8 @@ const (
 	stateFile       = "state.json"
 
 	// File permissions (owner read/write only)
-	keyFilePerms   = 0o600
-	dirPerms       = 0o700
-	stateFilePerms = 0o600
+	keyFilePerms = 0o600
+	dirPerms     = 0o700
 )
 
 // ServiceState represents the persistent state of an onion service
@@ -78,14 +78,7 @@ func NewServicePersistence(dataDir string, log *logger.Logger) (*ServicePersiste
 	}, nil
 }
 
-// SaveIdentityKey saves the Ed25519 identity key to disk
-//
-// The key is stored in a format compatible with Tor's key storage:
-// - First 32 bytes: tag "== ed25519v1-secret: type0 =="
-// - Next 32 bytes: Ed25519 private key seed
-//
-// For go-tor, we simplify by storing the raw 64-byte private key in hex format
-// with a header for format versioning.
+// SaveIdentityKey 保留旧版 Go 种子加公钥的十六进制格式。
 func (sp *ServicePersistence) SaveIdentityKey(privateKey ed25519.PrivateKey) error {
 	if len(privateKey) != ed25519.PrivateKeySize {
 		return fmt.Errorf("invalid private key size: %d", len(privateKey))
@@ -97,24 +90,8 @@ func (sp *ServicePersistence) SaveIdentityKey(privateKey ed25519.PrivateKey) err
 	// Format: "ed25519-v1:<hex-encoded-key>"
 	keyData := fmt.Sprintf("ed25519-v1:%s\n", hex.EncodeToString(privateKey))
 
-	// Write with secure permissions (owner read/write only)
-	if err := os.WriteFile(keyPath, []byte(keyData), keyFilePerms); err != nil {
-		return fmt.Errorf("failed to write identity key: %w", err)
-	}
-
-	// Verify permissions were set correctly
-	info, err := os.Stat(keyPath)
-	if err != nil {
-		return fmt.Errorf("failed to verify key file: %w", err)
-	}
-
-	if info.Mode().Perm() != keyFilePerms {
-		sp.logger.Warn("Key file permissions incorrect, fixing",
-			"expected", keyFilePerms,
-			"actual", info.Mode().Perm())
-		if err := os.Chmod(keyPath, keyFilePerms); err != nil {
-			return fmt.Errorf("failed to fix key permissions: %w", err)
-		}
+	if err := privatefile.Replace(keyPath, []byte(keyData)); err != nil {
+		return fmt.Errorf("保存身份密钥失败: %w", err)
 	}
 
 	sp.logger.Info("Identity key saved", "path", keyPath)
@@ -156,16 +133,8 @@ func (sp *ServicePersistence) LoadIdentityKey() (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("invalid key size: %d", len(privateKey))
 	}
 
-	// Verify file permissions
-	info, err := os.Stat(keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to stat key file: %w", err)
-	}
-
-	if info.Mode().Perm() != keyFilePerms {
-		sp.logger.Warn("Key file has incorrect permissions",
-			"expected", keyFilePerms,
-			"actual", info.Mode().Perm())
+	if err := privatefile.Check(keyPath); err != nil {
+		sp.logger.Warn("身份密钥文件权限异常", "error", err)
 	}
 
 	sp.logger.Info("Identity key loaded", "path", keyPath)
@@ -183,7 +152,7 @@ func (sp *ServicePersistence) SaveNtorKey(ntorKey []byte) error {
 	// Format: "curve25519-v1:<hex-encoded-key>"
 	keyData := fmt.Sprintf("curve25519-v1:%s\n", hex.EncodeToString(ntorKey))
 
-	if err := os.WriteFile(keyPath, []byte(keyData), keyFilePerms); err != nil {
+	if err := privatefile.Replace(keyPath, []byte(keyData)); err != nil {
 		return fmt.Errorf("failed to write ntor key: %w", err)
 	}
 
@@ -241,15 +210,8 @@ func (sp *ServicePersistence) SaveState(state *ServiceState) error {
 		return fmt.Errorf("failed to marshal state: %w", err)
 	}
 
-	// Write atomically using temp file + rename
-	tempPath := statePath + ".tmp"
-	if err := os.WriteFile(tempPath, data, stateFilePerms); err != nil {
-		return fmt.Errorf("failed to write temp state file: %w", err)
-	}
-
-	if err := os.Rename(tempPath, statePath); err != nil {
-		_ = os.Remove(tempPath) // Clean up temp file
-		return fmt.Errorf("failed to rename state file: %w", err)
+	if err := privatefile.Replace(statePath, data); err != nil {
+		return fmt.Errorf("保存服务状态失败: %w", err)
 	}
 
 	sp.logger.Debug("Service state saved", "path", statePath)

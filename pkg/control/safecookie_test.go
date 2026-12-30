@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opd-ai/go-tor/internal/privatefile"
 	"github.com/opd-ai/go-tor/pkg/logger"
 )
 
@@ -36,6 +37,9 @@ func TestSafeCookieAuthChallengeRoundTrip(t *testing.T) {
 	}
 	defer srv.Stop()
 
+	if err := privatefile.Check(cookiePath); err != nil {
+		t.Fatalf("轮换后的 Cookie 权限无效: %v", err)
+	}
 	cookie, err := os.ReadFile(cookiePath)
 	if err != nil || len(cookie) != 32 {
 		t.Fatalf("cookie after start: %v len=%d", err, len(cookie))
