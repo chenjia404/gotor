@@ -222,7 +222,7 @@ func (p *CircuitPool) put(circ *circuit.Circuit, prebuilt bool) {
 	}
 }
 
-// DiscardClosed 释放控制器已拆除的电路所占的预建及隔离池名额。
+// DiscardClosed 释放已关闭电路所占的预建及隔离池名额。
 func (p *CircuitPool) DiscardClosed() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -271,6 +271,9 @@ func (p *CircuitPool) ensureMinCircuits() {
 		return
 	}
 
+	// 自然到期的电路不会触发控制器拆路，已移除的入口也不会再次取用旧组。
+	// 在计算缺口前清理，避免失效条目阻止补建或长期持有隔离组。
+	p.DiscardClosed()
 	p.mu.RLock()
 	currentCount := len(p.circuits)
 	p.mu.RUnlock()

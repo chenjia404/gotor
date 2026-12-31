@@ -63,6 +63,36 @@ func TestPrebuiltIsolationAssignment(t *testing.T) {
 	p.Put(other)
 }
 
+func TestPrebuiltIsolationExpiry(t *testing.T) {
+	cfg := DefaultCircuitPoolConfig()
+	cfg.PrebuildEnabled = false
+	cfg.MinCircuits = 1
+	var builds uint32
+	p := NewCircuitPool(cfg, func(context.Context) (*circuit.Circuit, error) {
+		builds++
+		c := circuit.NewCircuit(builds)
+		c.SetState(circuit.StateOpen)
+		return c, nil
+	}, nil)
+	defer p.Close()
+	p.ensureMinCircuits()
+	expired := p.circuits[0]
+	closed := circuit.NewCircuit(99)
+	closed.SetState(circuit.StateOpen)
+	closed.SetIsolationKey(circuit.NewIsolationKey(circuit.IsolationSession).WithSessionToken("old"))
+	p.Put(closed)
+	// 模拟电路自然到期，已移除的代理入口不会再次访问其隔离组。
+	expired.Close()
+	closed.Close()
+	p.ensureMinCircuits()
+	if builds != 2 || len(p.circuits) != 1 || p.circuits[0] == expired || !p.fresh[p.circuits[0]] {
+		t.Fatal("已关闭的通用电路仍占用预建名额")
+	}
+	if len(p.fresh) != 1 || len(p.isolatedCircuits) != 0 {
+		t.Fatal("预建标记或废弃入口的隔离组未清理")
+	}
+}
+
 func TestPrebuildStopsWithParent(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
