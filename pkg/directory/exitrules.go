@@ -294,6 +294,10 @@ func (p *ExitPolicy) Allows(ip net.IP, port int) bool {
 // 通配 IPv4 规则立即决定；仅有地址相关规则时，存在 accept 则按「可能允许」放行。
 // 无匹配则接受。
 func (p *ExitPolicy) AllowsUnknown(port int) bool {
+	return p.allowsUnknownFamily(port, false)
+}
+
+func (p *ExitPolicy) allowsUnknownFamily(port int, ipv6 bool) bool {
 	if p == nil || port < 1 || port > 65535 {
 		return false
 	}
@@ -304,10 +308,10 @@ func (p *ExitPolicy) AllowsUnknown(port int) bool {
 		if !r.matchesPort(port) {
 			continue
 		}
-		if r.allV4 {
+		if !ipv6 && r.allV4 || ipv6 && r.allV6 {
 			return r.accept
 		}
-		if r.net != nil && r.net.IP.To4() != nil {
+		if r.net != nil && (r.net.IP.To4() == nil) == ipv6 {
 			if r.accept {
 				maybeAccept = true
 			} else {

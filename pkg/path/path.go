@@ -11,15 +11,36 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/directory"
 	"github.com/opd-ai/go-tor/pkg/logger"
 )
 
-// ExitTarget 描述出口流的目的。IP 为 nil 表示主机名或预建，走 IPv4 / 未知地址策略。
-// IPv6 字面量必须按 p6 选路，缺 p6 的 exit 不得入选。
+// ExitTarget 的 IP 为 nil 时按域名的地址族标志选路。字面量只检查它自己的地址族。
 type ExitTarget struct {
-	Port int
-	IP   net.IP
+	Port  int
+	IP    net.IP
+	Flags cell.BeginFlags
+}
+
+// RequiresIPv6 表示该流不能使用仅支持 IPv4 的出口。
+func (t ExitTarget) RequiresIPv6() bool {
+	if t.IP != nil {
+		return t.IP.To4() == nil && t.IP.To16() != nil
+	}
+	return !t.Flags.AllowsIPv4() && t.Flags.AllowsIPv6()
+}
+
+// Allows 在选路、描述符补齐和复用电路时使用同一份准入条件。
+func (t ExitTarget) Allows(exit interface {
+	AllowsExit(net.IP, int) bool
+	AllowsIPv6Exit(int) bool
+}) bool {
+	if t.IP != nil {
+		return exit.AllowsExit(t.IP, t.Port)
+	}
+	return t.Flags.AllowsIPv4() && exit.AllowsExit(nil, t.Port) ||
+		t.Flags.AllowsIPv6() && exit.AllowsIPv6Exit(t.Port)
 }
 
 func (t ExitTarget) String() string {
@@ -441,7 +462,7 @@ func (s *Selector) selectExitFor(target ExitTarget, avoid *directory.Relay) (*di
 		}
 
 		// 有策略时按地址族+端口过滤；否则退回 Exit flag（path-spec §2.2）
-		if relay.AllowsExitTarget(target.Port, target.IP) {
+		if target.Allows(relay) {
 			exits = append(exits, relay)
 		}
 	}

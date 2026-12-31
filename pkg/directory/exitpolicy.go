@@ -223,6 +223,17 @@ func (r *Relay) AllowsExit(ip net.IP, port int) bool {
 	return r.CanExitTo(ip, port)
 }
 
+// AllowsIPv6Exit 判断出口能否为尚未解析的域名连接 IPv6，不在客户端解析目标。
+func (r *Relay) AllowsIPv6Exit(port int) bool {
+	if r == nil || port < 1 || port > 65535 {
+		return false
+	}
+	if r.ExitRules != nil && r.ExitRules.hasIPv6Rule() {
+		return r.ExitRules.allowsUnknownFamily(port, true)
+	}
+	return r.ExitPolicyIPv6 != nil && r.ExitPolicyIPv6.Allows(port)
+}
+
 // AllowsExitTarget 按选路目标（端口 + 可选字面量 IP）判断。
 func (r *Relay) AllowsExitTarget(port int, ip net.IP) bool {
 	return r.CanExitTo(ip, port)

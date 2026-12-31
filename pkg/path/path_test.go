@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/directory"
 	"github.com/opd-ai/go-tor/pkg/logger"
 )
@@ -362,6 +363,18 @@ func TestSelectExitIPv6UsesP6(t *testing.T) {
 
 	selector := NewSelector(directory.NewClient(log), log)
 	selector.relays = []*directory.Relay{guard, ipv4Exit, http6Exit, https6Exit}
+
+	only6 := ExitTarget{Port: 443, Flags: cell.BeginIPv6OK | cell.BeginIPv4NotOK}
+	if !only6.RequiresIPv6() || only6.Allows(ipv4Exit) || only6.Allows(http6Exit) || !only6.Allows(https6Exit) {
+		t.Fatal("仅允许 IPv6 的域名没有按 p6 区分出口")
+	}
+	if selected, err := selector.selectExitFor(only6, guard); err != nil || selected != https6Exit {
+		t.Fatal("仅允许 IPv6 的域名选路失败", err)
+	}
+	dual := ExitTarget{Port: 443, Flags: cell.BeginIPv6OK | cell.BeginIPv6Preferred}
+	if dual.RequiresIPv6() || !dual.Allows(ipv4Exit) || !dual.Allows(https6Exit) {
+		t.Fatal("双栈域名应兼容任一允许的地址族")
+	}
 
 	dest := ExitTarget{Port: 443, IP: net.ParseIP("2001:db8::10")}
 	for i := 0; i < 20; i++ {

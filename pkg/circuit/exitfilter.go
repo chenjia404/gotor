@@ -35,3 +35,14 @@ func (c *Circuit) AllowsExit(ip net.IP, port int) bool {
 	}
 	return f.AllowsExit(ip, port)
 }
+
+// AllowsIPv6Exit 只接受明确提供 IPv6 域名出口能力的策略，旧过滤器不推断此能力。
+func (c *Circuit) AllowsIPv6Exit(port int) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	filter, ok := c.exitFilter.(interface{ AllowsIPv6Exit(int) bool })
+	c.mu.RUnlock()
+	return ok && filter.AllowsIPv6Exit(port)
+}

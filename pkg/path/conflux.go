@@ -145,7 +145,7 @@ func (s *Selector) selectConfluxExit(target ExitTarget, avoid *directory.Relay) 
 		if avoid != nil && (sameRelayIdentity(relay, avoid) || s.sameFamily(relay, avoid) || relay.InSameSubnet(avoid)) {
 			continue
 		}
-		if relay.AllowsExitTarget(target.Port, target.IP) {
+		if target.Allows(relay) {
 			exits = append(exits, relay)
 		}
 	}

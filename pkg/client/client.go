@@ -679,16 +679,12 @@ const generalPurposeExitPort = 443
 const maxCircuitPathAttempts = 5
 const exitPolicyPrefetchLimit = 96
 
-func ipv6Literal(ip net.IP) bool {
-	return ip != nil && ip.To4() == nil && ip.To16() != nil
-}
-
 func (c *Client) anyRelayAllows(target path.ExitTarget) bool {
 	if c == nil || c.pathSelector == nil {
 		return false
 	}
 	for _, r := range c.pathSelector.GetRelays() {
-		if r != nil && r.UsableAsExit() && r.AllowsExitTarget(target.Port, target.IP) {
+		if r != nil && r.UsableAsExit() && target.Allows(r) {
 			return true
 		}
 	}
@@ -750,14 +746,14 @@ func (c *Client) buildCircuitForPool(ctx context.Context) (*circuit.Circuit, err
 	return c.buildCircuitForTarget(ctx, path.ExitTarget{Port: generalPurposeExitPort})
 }
 
-// buildCircuitForTarget 按出口目标选路并建路。IPv6 字面量只接受 p6 放行的 exit。
+// buildCircuitForTarget 对 IPv6 字面量和仅允许 IPv6 的域名都检查出口的 IPv6 策略。
 func (c *Client) buildCircuitForTarget(ctx context.Context, target path.ExitTarget) (*circuit.Circuit, error) {
 	if target.Port < 1 || target.Port > 65535 {
 		return nil, fmt.Errorf("invalid exit port %d", target.Port)
 	}
 	// IPv6 选路依赖 microdesc 的 p6；共识阶段通常还没有。先补一批 exit 的策略。
-	if ipv6Literal(target.IP) {
-		c.prefetchExitPolicies(ctx, 96)
+	if target.RequiresIPv6() {
+		c.prefetchExitPolicies(ctx, exitPolicyPrefetchLimit)
 	}
 	var selectedPath *path.Path
 	var err error
@@ -766,7 +762,7 @@ func (c *Client) buildCircuitForTarget(ctx context.Context, target path.ExitTarg
 			return nil, err
 		}
 		pick := target
-		if ipv6Literal(target.IP) && !c.anyRelayAllows(target) {
+		if target.RequiresIPv6() && !c.anyRelayAllows(target) {
 			pick = path.ExitTarget{Port: target.Port}
 		}
 		selectedPath, err = c.pathSelector.SelectConfluxPathFor(pick)
@@ -805,7 +801,7 @@ func (c *Client) buildCircuitForTarget(ctx context.Context, target path.ExitTarg
 		}
 
 		// microdesc 补齐 p/p6 后，丢掉不允许该目标的 exit 并重选。
-		if !selectedPath.Exit.AllowsExitTarget(target.Port, target.IP) {
+		if !target.Allows(selectedPath.Exit) {
 			c.logger.Warn("Exit policy rejects target, selecting another path",
 				"exit", selectedPath.Exit.Nickname,
 				"target", target.String(),
