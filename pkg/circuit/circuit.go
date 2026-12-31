@@ -1645,8 +1645,15 @@ func stopAndDrainTimer(t *time.Timer) {
 // This is a convenience method that integrates with the stream manager
 // AUDIT-MED-2 FIX: Now accepts context parameter to respect caller's cancellation
 func (c *Circuit) OpenStream(ctx context.Context, streamID uint16, target string, port uint16) error {
-	// Send RELAY_BEGIN cell
-	beginPayload := encodeBeginAddrPort(target, port)
+	return c.OpenStreamWithFlags(ctx, streamID, target, port, 0)
+}
+
+// OpenStreamWithFlags 让出口按该流所属入口的地址族策略解析目标域名。
+func (c *Circuit) OpenStreamWithFlags(ctx context.Context, streamID uint16, target string, port uint16, flags cell.BeginFlags) error {
+	beginPayload, err := cell.EncodeBegin(target, port, flags)
+	if err != nil {
+		return err
+	}
 	beginCell, err := cell.NewRelayCell(streamID, cell.RelayBegin, beginPayload)
 	if err != nil {
 		return fmt.Errorf("failed to create RELAY_BEGIN cell: %w", err)

@@ -115,9 +115,9 @@ func TestExitPolicyIPv6RequiresIPv6Exit(t *testing.T) {
 }
 
 func TestParseBeginAddrFlags(t *testing.T) {
-	h, p, flags, present, err := parseBeginAddr([]byte("example.com:443\x00\x00\x00\x00\x05"))
-	if err != nil || h != "example.com" || p != 443 || !present {
-		t.Fatalf("%s %d present=%v %v", h, p, present, err)
+	h, p, flags, err := cell.ParseExitBegin([]byte("example.com:443\x00\x00\x00\x00\x05"))
+	if err != nil || h != "example.com" || p != 443 {
+		t.Fatalf("%s %d %v", h, p, err)
 	}
 	if flags != 5 { // IPv6 OK + preferred
 		t.Fatalf("flags=%d", flags)
@@ -463,14 +463,13 @@ func TestReducedPolicyAllowsHTTPRejectsSMTP(t *testing.T) {
 }
 
 func TestFilterBeginIPsFlagsPresentZero(t *testing.T) {
-	ips := []net.IP{net.ParseIP("1.1.1.1"), net.ParseIP("2001:4860:4860::8888")}
-	got := filterBeginIPs(ips, 0, true)
-	if len(got) != 1 || got[0].To4() == nil {
-		t.Fatalf("FLAGS=0 只应保留 IPv4: %v", got)
-	}
-	got = filterBeginIPs(ips, 0, false)
-	if len(got) != 2 {
-		t.Fatalf("无 FLAGS 应保留双栈: %v", got)
+	ips := []net.IP{net.ParseIP("1.1.1.1"), net.ParseIP("2001:db8::1")}
+	for _, suffix := range []string{"", "\x00\x00\x00\x00"} {
+		_, _, flags, err := cell.ParseExitBegin([]byte("example.com:443\x00" + suffix))
+		got := flags.SelectIPs(ips)
+		if err != nil || len(got) != 1 || got[0].To4() == nil {
+			t.Fatalf("无标志和显式零值都只保留 IPv4，得到 %v %v", got, err)
+		}
 	}
 }
 

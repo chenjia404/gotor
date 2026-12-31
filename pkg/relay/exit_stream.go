@@ -28,9 +28,6 @@ const (
 	exitMaxStreamOutWindow = 1000
 	exitDialTimeout        = 15 * time.Second
 	exitIdleTimeout        = 2 * time.Minute
-	beginFlagIPv6OK        = 1
-	beginFlagIPv4NotOK     = 2
-	beginFlagIPv6Preferred = 4
 	ccSendmeIncDefault     = 31
 	exitOrconnSlowWrite    = 100 * time.Millisecond
 )
@@ -308,7 +305,7 @@ func (m *ExitStreamManager) HandleBegin(ctx context.Context, circ *ServerCircuit
 	if m.policy == nil || !m.policy.AllowExit {
 		return m.sendEnd(circ, clientConn, streamID, cell.EndReasonExitPolicy)
 	}
-	addr, port, flags, flagsPresent, err := parseBeginAddr(data)
+	addr, port, flags, err := cell.ParseExitBegin(data)
 	if err != nil {
 		return m.sendEnd(circ, clientConn, streamID, cell.EndReasonMisc)
 	}
@@ -345,11 +342,15 @@ func (m *ExitStreamManager) HandleBegin(ctx context.Context, circ *ServerCircuit
 	if circ != nil && circ.ctx != nil {
 		rctx = circ.ctx
 	}
-	ips, err := m.lookupIP(rctx, addr)
-	if err != nil || len(ips) == 0 {
-		return m.sendEnd(circ, clientConn, streamID, cell.EndReasonResolveFailed)
+	// 直接指定 IP 时不解析域名，也不应用仅用于域名的 FLAGS。
+	ips := []net.IP{net.ParseIP(addr)}
+	if ips[0] == nil {
+		ips, err = m.lookupIP(rctx, addr)
+		ips = flags.SelectIPs(ips)
+		if err != nil || len(ips) == 0 {
+			return m.sendEnd(circ, clientConn, streamID, cell.EndReasonResolveFailed)
+		}
 	}
-	ips = filterBeginIPs(ips, flags, flagsPresent)
 
 	var dialIP net.IP
 	for _, ip := range ips {
@@ -499,30 +500,6 @@ func resolveBeginIPs(ctx context.Context, host string) ([]net.IP, error) {
 		out = append(out, a.IP)
 	}
 	return out, nil
-}
-
-func filterBeginIPs(ips []net.IP, flags uint32, flagsPresent bool) []net.IP {
-	// 无 FLAGS 字段：兼容旧客户端，允许 IPv6。FLAGS 全 0：IPv6OK 未置位，只走 IPv4。
-	ipv6OK := !flagsPresent || flags&beginFlagIPv6OK != 0
-	ipv4OK := flags&beginFlagIPv4NotOK == 0
-	prefer6 := flags&beginFlagIPv6Preferred != 0
-	var v4, v6 []net.IP
-	for _, ip := range ips {
-		if ip == nil {
-			continue
-		}
-		if ip.To4() != nil {
-			if ipv4OK {
-				v4 = append(v4, ip)
-			}
-		} else if ipv6OK {
-			v6 = append(v6, ip)
-		}
-	}
-	if prefer6 {
-		return append(v6, v4...)
-	}
-	return append(v4, v6...)
 }
 
 func dialEndReason(err error) byte {
@@ -907,41 +884,6 @@ func (m *ExitStreamManager) afterOutboundDATA(circID uint32, streamID uint16, ta
 			sentAt: time.Now(),
 		})
 	}
-}
-
-func parseBeginAddr(data []byte) (host string, port uint16, flags uint32, flagsPresent bool, err error) {
-	nul := -1
-	for i, b := range data {
-		if b == 0 {
-			nul = i
-			break
-		}
-	}
-	s := string(data)
-	if nul >= 0 {
-		s = string(data[:nul])
-		rest := data[nul+1:]
-		if len(rest) >= 4 {
-			flagsPresent = true
-			flags = uint32(rest[0])<<24 | uint32(rest[1])<<16 | uint32(rest[2])<<8 | uint32(rest[3])
-		}
-	}
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", 0, 0, false, fmt.Errorf("empty BEGIN")
-	}
-	if i := strings.IndexByte(s, ' '); i >= 0 {
-		s = s[:i]
-	}
-	h, pstr, err := net.SplitHostPort(s)
-	if err != nil {
-		return "", 0, 0, false, err
-	}
-	p, err := strconv.Atoi(pstr)
-	if err != nil || p < 1 || p > 65535 {
-		return "", 0, 0, false, fmt.Errorf("bad port")
-	}
-	return h, uint16(p), flags, flagsPresent, nil // #nosec G115 -- 已校验 1..65535
 }
 
 func isOnionHost(host string) bool {
