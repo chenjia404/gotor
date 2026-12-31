@@ -2,7 +2,7 @@ package client
 
 import (
 	"fmt"
-	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,12 +54,7 @@ func controlValue(cfg *config.Config, name string) (string, bool) {
 	seconds := func(d time.Duration) string { return strconv.FormatInt(int64(d/time.Second), 10) }
 	switch name {
 	case "SocksPort":
-		if cfg.SocksUnixPath != "" {
-			return "unix:" + cfg.SocksUnixPath, true
-		}
-		if cfg.SocksListenAddr != "" && (cfg.SocksAddressExplicit || cfg.SocksListenAddr != "127.0.0.1") {
-			return net.JoinHostPort(cfg.SocksListenAddr, cfg.SocksPortValue()), true
-		}
+		return cfg.SocksEndpoints()[0].String(), true
 	case "MaxCircuitDirtiness":
 		return seconds(cfg.MaxCircuitDirtiness), true
 	case "NewCircuitPeriod":
@@ -146,6 +141,7 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 	hasNetwork := false
 	hasExtension := false
 	seenSocks := false
+	var socksValues []string
 	for _, entry := range entries {
 		name := canonicalOption(entry.Name)
 		if _, known := controlValue(next, name); !known {
@@ -160,10 +156,11 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 			needsRestart = true
 		}
 		if name == "SocksPort" {
-			if seenSocks {
-				return configFailure(553, "暂不支持同时设置多个 SocksPort")
+			if entry.Value != "" {
+				socksValues = append(socksValues, entry.Value)
 			}
 			seenSocks = true
+			continue
 		}
 		value := entry.Value
 		if !entry.HasValue && reset {
@@ -194,13 +191,6 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 			case "AvoidDiskWrites":
 				next.AvoidDiskWrites = b
 			}
-		case "SocksPort":
-			if value == "" {
-				value = defaults.SocksPortValue()
-			}
-			if err := setControlledSocksPort(next, value); err != nil {
-				return err
-			}
 		case "MaxCircuitDirtiness", "NewCircuitPeriod", "CircuitBuildTimeout":
 			if value == "" {
 				value = "0"
@@ -226,6 +216,13 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 			if err := setConfigValue(next, name, value); err != nil {
 				return configFailure(553, "无法应用配置 "+name)
 			}
+		}
+	}
+	if seenSocks {
+		if len(socksValues) == 0 {
+			next.ResetSocksPorts()
+		} else if err := next.SetSocksPorts(socksValues); err != nil {
+			return configFailure(513, "SocksPort 配置无效")
 		}
 	}
 	if hasNetwork && hasExtension {
@@ -265,6 +262,17 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 			continue
 		}
 		seen[name] = true
+		if name == "SocksPort" {
+			before, _ := configLines(&previous, name)
+			after, _ := configLines(next, name)
+			if !slices.Equal(before, after) {
+				if len(after) == 0 {
+					after = []control.ConfigEntry{{Name: name}}
+				}
+				changes = append(changes, after...)
+			}
+			continue
+		}
 		old, _ := controlValue(&previous, name)
 		value, _ := controlValue(next, name)
 		if old != value {
@@ -274,32 +282,5 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 	if len(changes) > 0 {
 		s.host.PublishEvent(changes)
 	}
-	return nil
-}
-
-// 动态端口只接受单个 TCP 监听地址，避免静默忽略隔离标志或额外端口。
-func setControlledSocksPort(cfg *config.Config, value string) *control.ConfigError {
-	host, port := "127.0.0.1", value
-	if strings.Contains(value, ":") {
-		var err error
-		host, port, err = net.SplitHostPort(value)
-		if err != nil || net.ParseIP(host) == nil {
-			return configFailure(513, "SocksPort 地址无效")
-		}
-	}
-	auto := strings.EqualFold(port, "auto")
-	var n uint64
-	if !auto {
-		var err error
-		n, err = strconv.ParseUint(port, 10, 16)
-		if err != nil {
-			return configFailure(513, "SocksPort 端口无效")
-		}
-	}
-	cfg.SocksUnixPath = ""
-	cfg.SocksAddressExplicit = strings.Contains(value, ":")
-	cfg.SocksListenAddr = host
-	cfg.SocksPort = int(n)
-	cfg.SocksPortAuto = auto
 	return nil
 }

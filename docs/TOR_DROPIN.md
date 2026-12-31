@@ -90,11 +90,15 @@ SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流
 
 受控客户端按 [Tor 配置命令](https://spec.torproject.org/control-spec/commands.html) 处理 `GETCONF`、`SETCONF` 和 `RESETCONF`。批量写入先校验整条命令。未知键返回 552，参数解析失败返回 512，选项值格式错误返回 513，配置冲突或绑定失败返回 553，失败时保留原配置。用 `RESETCONF MaxCircuitDirtiness` 恢复默认值。时长支持秒数和带单位的值，例如 `MaxCircuitDirtiness="12 minutes"`，查询返回秒数。
 
-启动前可用 `SETCONF SocksPort=auto SafeSocks=1 DisableNetwork=0` 一起设置代理端口和策略并联网。在线时可用 `SETCONF DisableNetwork=1 SocksPort=0` 关闭网络并为下次启动禁用 SOCKS。动态修改仅支持单个 TCP SOCKS 监听，不能在线直接切换端口，库扩展选项需和网络开关分开设置。命令成功表示同步校验和监听成功，建路结果仍需查看启动进度。
+启动前可用 `SETCONF SocksPort=auto SocksPort="127.0.0.1:auto IsolateDestAddr" SafeSocks=1 DisableNetwork=0` 一次设置整组监听并联网。任一绑定失败都会释放本次新建的监听，保留原配置。在线更改端口需要先禁用网络，或与 `DisableNetwork=1` 一起提交。库扩展选项需和网络开关分开设置。命令成功表示同步校验和监听成功，建路结果仍需查看启动进度。
+
+`GETCONF SocksPort` 和 `GETCONF SocksPortLines` 按顺序返回显式配置，保留多次出现的 `auto`。单独设置 `SocksPort=0` 会禁用全部 SOCKS 监听，不能与其他地址混用。`RESETCONF SocksPort` 恢复隐式默认值 9050，查询没有显式值。读取实际端口应使用 `GETINFO net/listeners/socks`，每个地址单独加引号。只支持单地址的调用方应选定具体入口再拨号。
+
+参照 [Tor 的 SocksPort 说明](https://manpages.debian.org/unstable/tor/tor.1.en.html#SocksPort)，普通出口连接和远端解析默认按监听器、TCP 客户端地址及 SOCKS 用户名和密码隔离。指定相同的 `SessionGroup=N` 且其余隔离条件匹配时允许跨端口复用。支持 `IsolateClientAddr`、`IsolateSOCKSAuth`、`IsolateDestAddr`、`IsolateDestPort`、`IsolateClientProtocol` 及对应的 `No` 前缀。保留原有的 `IsolateDestinations` 和 `IsolateClientPort`。每行可独立指定 `NoDNSRequest`、`NoOnionTraffic` 或 `OnionTrafficOnly`。本地地址映射命中可直接应答。洋葱服务会合电路走独立路径。尚未实现的标志（如 `PreferIPv6`）会导致配置被拒绝。
 
 命令行按 [Tor 手册](https://manpages.debian.org/unstable/tor/tor.1.en.html) 默认开启 `ClientRejectInternalAddresses`，库的 `DefaultConfig()` 保留旧默认值。SOCKS CONNECT 和 HTTP CONNECT 在地址映射后检查内网 IP、localhost 及其子域、以 `.local` 结尾的主机名。此检查不会在本机解析普通域名。受控客户端支持在线设置和重置 `SafeSocks`、`TestSocks`、`ClientRejectInternalAddresses`，整批变更从下一次目标检查生效，不关闭已建立的连接。配置文件中这三个选项的无效布尔值会报错。
 
-通过 `SETEVENTS CONF_CHANGED` 订阅已提交的配置变更。每条命令产生至多一条多行事件，重复键只报告最终值。设置失败或值没有变化时不发事件。可用另一个已认证连接监听，收到的变更顺序与提交顺序相同。
+通过 `SETEVENTS CONF_CHANGED` 订阅已提交的配置变更。每条命令产生至多一条多行事件，重复的单值键只报告最终值，`SocksPort` 变更报告整组。设置失败或值没有变化时不发事件。可用另一个已认证连接监听，收到的变更顺序与提交顺序相同。
 
 `GETINFO config/names` 列出受控客户端可查询的标准配置和类型。部分选项只能在启动时指定。`GETINFO config/defaults` 返回 gotor 内置默认值，省略文件路径和依赖其他配置的选项。`GETCONF HiddenServiceOptions` 按配置中的顺序返回静态洋葱服务的目录、端口和相关设置，也可单独查询 `HiddenServicePort`。临时服务仍通过 `GETINFO onions/current` 或 `onions/detached` 查询。
 
@@ -140,7 +144,7 @@ DNSPort 127.0.0.1:5353
 
 | 键 | 行为 |
 |----|------|
-| SocksPort [addr:]port \| auto \| 0 \| unix:/path [Isolate*] | 0=关闭；auto=选空闲端口；unix socket 启动前删除陈旧文件，listen 后 `chmod 0600`（仅 `UnixSocksGroupWritable 1` 时 0660） |
+| SocksPort [addr:]port \| auto \| 0 \| unix:/path [Isolate*] | 可重复并混用 TCP 与 Unix 地址，所有监听共用连接上限。Unix 套接字默认权限 0600，行内 `GroupWritable` 或全局 `UnixSocksGroupWritable 1` 时为 0660。路径已存在时拒绝覆盖 |
 | ControlPort / ControlSocket | **默认 0 不监听**；显式开启后默认 CookieAuthentication + `control_auth_cookie` 0600；unix socket `chmod 0600` |
 | DataDirectory / CacheDirectory | 状态与目录缓存 |
 | PidFile | 启动写、停止删 |

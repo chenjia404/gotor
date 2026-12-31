@@ -161,6 +161,26 @@ func parseSocksEndpoint(value string) (SocksEndpoint, error) {
 	return p, nil
 }
 
+// SocksPortLines 返回控制口可见的显式配置，默认监听仍生效但不占用配置行。
+func (c *Config) SocksPortLines() []string {
+	ports := c.SocksEndpoints()
+	if len(c.socksPorts) == 0 && c.torSocksDefaults && ports[0].String() == "9050" {
+		return nil
+	}
+	lines := make([]string, len(ports))
+	for i, port := range ports {
+		lines[i] = port.String()
+	}
+	return lines
+}
+
+// ResetSocksPorts 清除显式端口及其策略，恢复控制器启动时采用的命令行默认值。
+func (c *Config) ResetSocksPorts() {
+	c.installSocksPorts(DefaultCLIConfig().SocksEndpoints())
+	c.socksPorts = nil
+	c.torSocksDefaults = true
+}
+
 // SetSocksPorts 先解析整组，任一行出错时不改变配置。
 func (c *Config) SetSocksPorts(values []string) error {
 	if len(values) == 0 {

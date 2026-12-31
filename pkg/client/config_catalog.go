@@ -74,6 +74,10 @@ func configLines(cfg *config.Config, name string) ([]control.ConfigEntry, bool) 
 		out = append(out, control.ConfigEntry{Name: key, Value: value, HasValue: true})
 	}
 	switch {
+	case name == "SocksPort" || name == "SocksPortLines":
+		for _, line := range cfg.SocksPortLines() {
+			add("SocksPort", line)
+		}
 	case strings.HasPrefix(name, "HiddenService") && optionTypes[name] != "":
 		for _, line := range cfg.HiddenServiceLines() {
 			if name == "HiddenServiceOptions" || name == line.Name {

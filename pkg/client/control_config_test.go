@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,72 @@ func TestControllerConfigCatalog(t *testing.T) {
 		if strings.Contains(defaults, value) {
 			t.Fatal("内置默认值混入运行时配置")
 		}
+	}
+}
+
+func TestControllerMultiSocks(t *testing.T) {
+	d := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(d.Close)
+	c, ctrl := offlineController(t, d.URL, false)
+	send := func(cmd string) string {
+		t.Helper()
+		resp, err := ctrl.SendRequest("%s", cmd)
+		if err != nil {
+			t.Fatal(cmd, err)
+		}
+		return strings.Join(resp.RawLines, "|")
+	}
+	send(`SETCONF SocksPort="auto OnionTrafficOnly" SocksPort="auto NoDNSRequest"`)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	if _, err := ctrl.SendRequest("SETCONF DisableNetwork=0 SocksPort=auto SocksPort=%s", busy.Addr()); err == nil || !strings.HasPrefix(err.Error(), "553") {
+		t.Fatal("第二个地址冲突时没有拒绝整批设置", err)
+	}
+	if send("GETCONF DisableNetwork SocksPort") != "250-DisableNetwork=1|250-SocksPort=auto OnionTrafficOnly|250 SocksPort=auto NoDNSRequest" {
+		t.Fatal("绑定失败后没有保留原配置")
+	}
+	send("SETCONF DisableNetwork=0")
+	stats := c.GetStats()
+	addrs := stats.SocksListeners
+	if len(addrs) != 2 || addrs[0] == addrs[1] || send("GETINFO net/listeners/socks") != "250-net/listeners/socks="+strconv.Quote(addrs[0])+" "+strconv.Quote(addrs[1])+"|250 OK" {
+		t.Fatal("实际监听列表与控制口回报不一致", addrs)
+	}
+	for i, addr := range addrs {
+		_, value, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(value)
+		if err != nil || port == 0 || i == 0 && stats.SocksPort != port {
+			t.Fatal("实际端口无效", err)
+		}
+		check := func(cmd byte, host string, want byte) {
+			t.Helper()
+			conn := socksMappingRequest(t, port, cmd, host)
+			defer conn.Close()
+			var reply [2]byte
+			if _, err := io.ReadFull(conn, reply[:]); err != nil || reply != [2]byte{5, want} {
+				t.Fatal("监听器策略返回码不符", i, reply, err)
+			}
+		}
+		check(1, "example.org", 2)
+		check(0xf0, "example.org", 2)
+		// 仅第二个端口可接受 IP 目标。目录尚未就绪，无法取得电路。
+		check(1, "192.0.2.1", []byte{2, 1}[i])
+	}
+	send("SETCONF DisableNetwork=1")
+	if len(c.GetStats().SocksListeners) != 0 {
+		t.Fatal("禁用网络后仍报告监听地址")
+	}
+	for _, addr := range addrs {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal("旧端口没有释放", err)
+		}
+		_ = l.Close()
 	}
 }
 
