@@ -161,6 +161,8 @@ func DefaultConfig() *Config {
 type Server struct {
 	address           string
 	listeners         []net.Listener
+	listenerPolicies  map[net.Listener]listenerPolicy
+	nextListenerID    int
 	circuitMgr        *circuit.Manager
 	circuitPool       *pool.CircuitPool         // Optional: for circuit isolation support
 	circuitForExit    CircuitForExit            // IPv6 / 指定端口：池中无合格 exit 时按目标建路
@@ -487,10 +489,13 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 }
 
 // 各监听共用同一份连接上限、限速器和流管理器。
-func (s *Server) acceptLoop(ctx context.Context, listener net.Listener, policy listenerPolicy) {
+func (s *Server) acceptLoop(ctx context.Context, listener net.Listener) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			select {
 			case <-s.shutdown:
 				return
@@ -524,6 +529,12 @@ func (s *Server) acceptLoop(ctx context.Context, listener net.Listener, policy l
 			_ = conn.Close()
 			return
 		default:
+		}
+		policy, current := s.listenerPolicies[listener]
+		if !current {
+			s.mu.Unlock()
+			_ = conn.Close()
+			return
 		}
 		maxConns := s.config.MaxConnections
 		currentConns := len(s.activeConns)
@@ -1322,6 +1333,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				}
 			}
 			s.listeners = nil
+			s.listenerPolicies = nil
 		})
 
 		// Close active connections

@@ -1172,6 +1172,10 @@ func (c *Client) localStats() Stats {
 		ConfigText:          config.DumpConfig(c.config, "short"),
 	}
 
+	if c.owner != nil {
+		// 受控实例可以在线移除全部入口，不能回退到启动时的端口。
+		stats.SocksPort, stats.SocksListener = 0, ""
+	}
 	stats.setSocksListeners(c.socksServer.BoundAddrs())
 	if c.pathSelector != nil {
 		stats.EnoughDirInfo = c.pathSelector.HasMinimumDirInfo()

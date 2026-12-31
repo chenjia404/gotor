@@ -150,8 +150,8 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 		switch name {
 		case "DisableNetwork":
 			hasNetwork = true
-		case "SafeSocks", "TestSocks", "ClientRejectInternalAddresses":
-			// 连接目标策略在下一次请求时读取，可整批在线替换。
+		case "SocksPort", "SafeSocks", "TestSocks", "ClientRejectInternalAddresses":
+			// 监听及目标策略可在当前网络实例中整批替换。
 		default:
 			needsRestart = true
 		}
@@ -248,7 +248,13 @@ func (s *networkController) ApplyConfig(entries []control.ConfigEntry, reset boo
 			return configFailure(553, "无法启动网络或绑定代理监听")
 		}
 	} else if n := s.current.Load(); n != nil {
-		n.client.socksServer.SetTargetPolicy(targetPolicy(next))
+		if seenSocks {
+			if err := n.client.socksServer.ReplaceListeners(n.ctx, next.SocksEndpoints(), targetPolicy(next)); err != nil {
+				return configFailure(553, "无法更新 SOCKS 监听，已保留原配置")
+			}
+		} else {
+			n.client.socksServer.SetTargetPolicy(targetPolicy(next))
+		}
 	} else {
 		return configFailure(553, "网络实例已退出")
 	}

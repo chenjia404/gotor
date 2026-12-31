@@ -25,6 +25,7 @@ type networkController struct {
 }
 
 type networkInstance struct {
+	ctx     context.Context
 	client  *Client
 	done    chan struct{}
 	started atomic.Bool
@@ -107,7 +108,7 @@ func (s *networkController) enableLocked(settings *config.Config) error {
 			return fmt.Errorf("启动 SOCKS5 监听失败: %w", err)
 		}
 	}
-	n := &networkInstance{client: child, done: make(chan struct{})}
+	n := &networkInstance{ctx: ctx, client: child, done: make(chan struct{})}
 	s.host.controlServer.ResetBootstrap()
 	s.current.Store(n)
 	go n.run(ctx)

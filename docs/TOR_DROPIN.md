@@ -90,7 +90,9 @@ SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流
 
 受控客户端按 [Tor 配置命令](https://spec.torproject.org/control-spec/commands.html) 处理 `GETCONF`、`SETCONF` 和 `RESETCONF`。批量写入先校验整条命令。未知键返回 552，参数解析失败返回 512，选项值格式错误返回 513，配置冲突或绑定失败返回 553，失败时保留原配置。用 `RESETCONF MaxCircuitDirtiness` 恢复默认值。时长支持秒数和带单位的值，例如 `MaxCircuitDirtiness="12 minutes"`，查询返回秒数。
 
-启动前可用 `SETCONF SocksPort=auto SocksPort="127.0.0.1:auto IsolateDestAddr" SafeSocks=1 DisableNetwork=0` 一次设置整组监听并联网。任一绑定失败都会释放本次新建的监听，保留原配置。在线更改端口需要先禁用网络，或与 `DisableNetwork=1` 一起提交。库扩展选项需和网络开关分开设置。命令成功表示同步校验和监听成功，建路结果仍需查看启动进度。
+启动前可用 `SETCONF SocksPort=auto SocksPort="127.0.0.1:auto IsolateDestAddr" SafeSocks=1 DisableNetwork=0` 一次设置整组监听并联网。任一绑定失败都会释放本次新建的监听，保留原配置。库扩展选项需和网络开关分开设置。命令成功表示同步校验和监听成功，建路结果仍需查看启动进度。
+
+联网后可直接用 `SETCONF SocksPort=auto SocksPort=auto` 替换整组监听。配置不变的自动端口会保留实际地址和隔离组。改变自动入口的标志可能重新分配端口，需再次查询。固定地址可原地更新策略，已接入的连接沿用接入时的端口策略。修改已有 Unix 套接字的组写权限需要先移除该监听。`SETCONF SocksPort=0` 停止接收新连接，现有流和电路继续工作。要同时断开现有连接可使用 `SETCONF DisableNetwork=1`。
 
 `GETCONF SocksPort` 和 `GETCONF SocksPortLines` 按顺序返回显式配置，保留多次出现的 `auto`。单独设置 `SocksPort=0` 会禁用全部 SOCKS 监听，不能与其他地址混用。`RESETCONF SocksPort` 恢复隐式默认值 9050，查询没有显式值。读取实际端口应使用 `GETINFO net/listeners/socks`，每个地址单独加引号。只支持单地址的调用方应选定具体入口再拨号。
 

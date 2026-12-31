@@ -55,6 +55,43 @@ func TestMultiSocksRollback(t *testing.T) {
 	_ = bind(b.Addr().String()).Close()
 }
 
+func TestMultiSocksReplaceIsolation(t *testing.T) {
+	s := multiServer(t, 8, "auto", "auto IsolateDestPort")
+	if err := s.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	replace := func(values ...string) {
+		t.Helper()
+		c := config.DefaultCLIConfig()
+		if err := c.SetSocksPorts(values); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReplaceListeners(t.Context(), c.SocksEndpoints(), TargetPolicy{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	group := func(i int) string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.listenerPolicies[s.listeners[i]].group
+	}
+	a, b := group(0), group(1)
+	replace("auto IsolateDestPort", "auto")
+	if group(0) != b || group(1) != a {
+		t.Fatal("入口换序后隔离组随序号漂移")
+	}
+	replace("auto IsolateDestPort")
+	replace("auto", "auto IsolateDestPort")
+	if group(0) == a || group(0) == b || group(1) != b {
+		t.Fatal("新监听继承了已撤销入口的隔离组")
+	}
+	replace("0")
+	replace("auto SessionGroup=8", "auto SessionGroup=8")
+	if group(0) != group(1) || group(0) == a || group(0) == b {
+		t.Fatal("重新启用时显式会话组未生效")
+	}
+}
+
 func TestMultiSocksSharedLimit(t *testing.T) {
 	s := multiServer(t, 1, "auto", "auto")
 	if err := s.Start(t.Context()); err != nil {

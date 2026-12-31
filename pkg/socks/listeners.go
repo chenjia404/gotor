@@ -68,79 +68,155 @@ func (p listenerPolicy) allowsHost(host string) bool {
 	return !p.port.NoDNS || err == nil
 }
 
-// 先绑定整组，再开始接收连接。失败时同步释放本次已绑定的所有端口。
+// Start 首次启动可使用旧库的单地址配置。
 func (s *Server) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.listeners) != 0 {
+	if s.listenerPolicies != nil {
 		return fmt.Errorf("SOCKS 已启动")
 	}
-	listeners := make([]net.Listener, 0, max(1, len(s.config.Endpoints)))
+	return s.replaceLocked(ctx, s.config.Endpoints, nil)
+}
+
+// ReplaceListeners 在同一网络实例内更新监听和目标策略。已登记的连接继续使用原入口。
+func (s *Server) ReplaceListeners(ctx context.Context, ports []config.SocksEndpoint, target TargetPolicy) error {
+	if len(ports) == 0 {
+		return fmt.Errorf("缺少 SocksPort 配置")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replaceLocked(ctx, ports, &target)
+}
+
+// 新地址全部绑定成功后才切换接入策略。失败时只清理本次新增的监听。
+func (s *Server) replaceLocked(ctx context.Context, ports []config.SocksEndpoint, target *TargetPolicy) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-s.shutdown:
+		return net.ErrClosed
+	default:
+	}
+	var added, ordered []net.Listener
 	defer func() {
-		for _, l := range listeners {
+		for _, l := range added {
 			_ = l.Close()
 		}
 	}()
-	var policies []listenerPolicy
-	bind := func(network, address string, groupWritable bool, p listenerPolicy) error {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-s.shutdown:
-			return net.ErrClosed
-		default:
+	next := make(map[net.Listener]listenerPolicy)
+	// 显式地址优先占用对应的旧套接字，即使原先由 auto 分配。
+	fixed := make(map[string]bool)
+	for _, p := range ports {
+		if !p.Auto {
+			fixed[p.Address()] = true
 		}
+	}
+	seq := s.nextListenerID
+	bind := func(network, address string, port config.SocksEndpoint) error {
 		if network == "" {
 			network = "tcp"
+		}
+		var policy listenerPolicy
+		if port.Enabled() {
+			seq++
+			policy = policyFor(port, seq)
+		}
+		for _, l := range s.listeners {
+			if _, used := next[l]; used || l.Addr().Network() != network {
+				continue
+			}
+			old := s.listenerPolicies[l]
+			if port.Auto {
+				if fixed[l.Addr().String()] || old.port != port {
+					continue
+				}
+			} else if l.Addr().String() != address {
+				continue
+			}
+			if network == "unix" && old.port.GroupWritable != port.GroupWritable && !s.config.UnixGroupWritable {
+				return fmt.Errorf("修改已有套接字权限需先关闭该监听")
+			}
+			if old.port == port {
+				policy = old
+			}
+			ordered = append(ordered, l)
+			next[l] = policy
+			return nil
 		}
 		if network == "unix" {
 			if err := os.MkdirAll(filepath.Dir(address), 0700); err != nil {
 				return err
 			}
-			// 已有的文件或正在监听的套接字都不属于本次启动，交给系统拒绝绑定。
 		}
 		l, err := net.Listen(network, address)
 		if err != nil {
 			return fmt.Errorf("绑定 SOCKS 监听失败: %w", err)
 		}
-		listeners = append(listeners, l)
+		added = append(added, l)
 		if network == "unix" {
 			mode := os.FileMode(0600)
-			if groupWritable {
+			if port.GroupWritable || s.config.UnixGroupWritable {
 				mode = 0660
 			}
 			if err := os.Chmod(address, mode); err != nil {
 				return fmt.Errorf("设置 SOCKS 套接字权限失败: %w", err)
 			}
 		}
-		policies = append(policies, p)
+		ordered = append(ordered, l)
+		next[l] = policy
 		return nil
 	}
-	if len(s.config.Endpoints) == 0 {
-		if err := bind(s.config.Network, s.address, s.config.UnixGroupWritable, listenerPolicy{}); err != nil {
+	if len(ports) == 0 {
+		if err := bind(s.config.Network, s.address, config.SocksEndpoint{}); err != nil {
 			return err
 		}
-	} else {
-		for i, p := range s.config.Endpoints {
-			if !p.Enabled() {
-				return fmt.Errorf("不能监听已禁用的 SOCKS 端口")
+	}
+	for _, p := range ports {
+		if !p.Enabled() {
+			if len(ports) == 1 {
+				break
 			}
-			network := "tcp"
-			if p.UnixPath != "" {
-				network = "unix"
-			}
-			if err := bind(network, p.Address(), p.GroupWritable || s.config.UnixGroupWritable, policyFor(p, i)); err != nil {
-				return err
-			}
+			return fmt.Errorf("禁用的 SOCKS 端口不能与其他地址混用")
+		}
+		network := "tcp"
+		if p.UnixPath != "" {
+			network = "unix"
+		}
+		if err := bind(network, p.Address(), p); err != nil {
+			return err
 		}
 	}
-	s.listeners = listeners
-	listeners = nil
-	close(s.listenerReady)
-	for i, l := range s.listeners {
-		go s.acceptLoop(ctx, l, policies[i])
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.shutdown:
+		return net.ErrClosed
+	default:
 	}
-	context.AfterFunc(ctx, func() { _ = s.Shutdown(context.Background()) })
+	if s.listenerPolicies == nil {
+		context.AfterFunc(ctx, func() { _ = s.Shutdown(context.Background()) })
+	}
+	if target != nil {
+		s.SetTargetPolicy(*target)
+	}
+	for _, l := range s.listeners {
+		if _, keep := next[l]; !keep {
+			_ = l.Close()
+		}
+	}
+	s.listeners, s.listenerPolicies, s.nextListenerID = ordered, next, seq
+	if len(ordered) > 0 {
+		select {
+		case <-s.listenerReady:
+		default:
+			close(s.listenerReady)
+		}
+	}
+	for _, l := range added {
+		go s.acceptLoop(ctx, l)
+	}
+	added = nil
 	return nil
 }
 

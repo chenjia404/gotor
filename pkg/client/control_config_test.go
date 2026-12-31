@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -122,6 +123,68 @@ func TestControllerMultiSocks(t *testing.T) {
 			t.Fatal("旧端口没有释放", err)
 		}
 		_ = l.Close()
+	}
+}
+
+func TestControllerLiveSocksPorts(t *testing.T) {
+	d := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(d.Close)
+	c, ctrl := offlineController(t, d.URL, false)
+	send := func(cmd string) []string {
+		t.Helper()
+		if _, err := ctrl.SendRequest("%s", cmd); err != nil {
+			t.Fatal(cmd, err)
+		}
+		return c.GetStats().SocksListeners
+	}
+	send("SETCONF SocksPort=0 DisableNetwork=0")
+	instance := c.controller.current.Load()
+	addrs := send("SETCONF SocksPort=auto SocksPort=auto")
+	if len(addrs) != 2 || !slices.Equal(send("SETCONF SocksPort=auto SocksPort=auto"), addrs) {
+		t.Fatal("重复提交改变了自动端口")
+	}
+	reverse := "SETCONF SocksPort=" + addrs[1] + " SocksPort=" + addrs[0]
+	if !slices.Equal(send(reverse), []string{addrs[1], addrs[0]}) {
+		t.Fatal("不能按指定顺序保留实际地址")
+	}
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	if _, err := ctrl.SendRequest("SETCONF SafeSocks=1 SocksPort=auto SocksPort=%s", busy.Addr()); err == nil || !strings.HasPrefix(err.Error(), "553") {
+		t.Fatal("没有拒绝占用中的端口", err)
+	}
+	if !slices.Equal(c.GetStats().SocksListeners, []string{addrs[1], addrs[0]}) || instance.client.socksServer.CheckTarget("192.0.2.1") != nil {
+		t.Fatal("失败后地址或目标策略发生了变化")
+	}
+	conn := localProxyConn(t, c.GetStats().SocksPort)
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	var reply [2]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil || reply != [2]byte{5, 0} {
+		t.Fatal("保留的端口握手失败", err)
+	}
+	send("SETCONF SocksPort=0")
+	if stats := c.GetStats(); len(stats.SocksListeners) != 0 || stats.SocksPort != 0 || stats.SocksListener != "" {
+		t.Fatal("移除全部入口后仍报告监听器")
+	}
+	for _, addr := range addrs {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal("移除监听后地址未释放", err)
+		}
+		_ = l.Close()
+	}
+	if _, err := conn.Write([]byte{5, 1, 0, 1, 192, 0, 2, 1, 0, 80}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(conn, reply[:]); err != nil || reply != [2]byte{5, 1} {
+		t.Fatal("移除入口中断了已接入的请求", reply, err)
+	}
+	if len(send("SETCONF SocksPort=auto SafeSocks=1")) != 1 || instance.client.socksServer.CheckTarget("192.0.2.1") == nil || c.controller.current.Load() != instance {
+		t.Fatal("在线恢复监听或同步目标策略失败")
 	}
 }
 

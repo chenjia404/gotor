@@ -82,6 +82,16 @@ func TestRealControlledClient(t *testing.T) {
 			_ = conn.Close()
 			return nil, fmt.Errorf("更新策略后监听、配置或建路状态不符 %v", err)
 		}
+		// 移除入口后仍需在旧流上完成 TLS 及 HTTP 请求。
+		if _, err := instance.Control.SendRequest("SETCONF SocksPort=0"); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("在线移除 SOCKS 监听失败 %w", err)
+		}
+		current, err = instance.Control.GetInfo("net/listeners/socks", "status/circuit-established")
+		if err != nil || len(current) != 2 || current[0].Val != "" || current[1].Val != "1" {
+			_ = conn.Close()
+			return nil, fmt.Errorf("移除监听后的入口或建路状态不符 %v", err)
+		}
 		return conn, nil
 	}}
 	defer tr.CloseIdleConnections()
@@ -102,7 +112,14 @@ func TestRealControlledClient(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result) != nil || !result.IsTor || result.IP == "" {
 		t.Fatalf("Tor Project 未确认经 Tor 访问，HTTP 状态码 %d", resp.StatusCode)
 	}
-	t.Log("在线更新策略后沿用已建立的流，Tor Project 已确认 IsTor=true")
+	t.Log("在线更新策略并撤下全部 SOCKS 监听后沿用已建立的流，Tor Project 已确认 IsTor=true")
+	if _, err := instance.Control.SendRequest("SETCONF SocksPort=auto SocksPort=auto"); err != nil {
+		t.Fatal("在线恢复两个 SOCKS 监听失败", err)
+	}
+	listeners, err := instance.Control.SendRequest("GETINFO net/listeners/socks")
+	if err != nil || len(listeners.RawLines) != 2 || len(strings.Fields(listeners.RawLines[0])) != 2 {
+		t.Fatal("在线恢复后没有两个监听地址", err)
+	}
 	checkControlDocuments(t, instance)
 }
 
