@@ -15,6 +15,7 @@ import (
 type CircuitPool struct {
 	mu               sync.RWMutex
 	circuits         []*circuit.Circuit
+	fresh            map[*circuit.Circuit]bool     // 仅预建且从未交给使用方的通用电路可以分配给新隔离组。
 	isolatedCircuits map[string][]*circuit.Circuit // Keyed by isolation key
 	minCircuits      int
 	maxCircuits      int
@@ -66,6 +67,7 @@ func NewCircuitPoolWithContext(parent context.Context, cfg *CircuitPoolConfig, b
 
 	p := &CircuitPool{
 		circuits:         make([]*circuit.Circuit, 0, cfg.MaxCircuits),
+		fresh:            make(map[*circuit.Circuit]bool),
 		isolatedCircuits: make(map[string][]*circuit.Circuit),
 		minCircuits:      cfg.MinCircuits,
 		maxCircuits:      cfg.MaxCircuits,
@@ -93,10 +95,6 @@ func (p *CircuitPool) Get(ctx context.Context) (*circuit.Circuit, error) {
 // GetIf 取出第一条仍 OPEN 且 allow 为真的电路；不匹配的仍留在池里。
 // allow == nil 时与 GetWithIsolation 相同。池空则走 buildFunc。
 func (p *CircuitPool) GetIf(ctx context.Context, isolationKey *circuit.IsolationKey, allow func(*circuit.Circuit) bool) (*circuit.Circuit, error) {
-	if allow == nil {
-		return p.GetWithIsolation(ctx, isolationKey)
-	}
-
 	p.mu.Lock()
 
 	var poolCircuits []*circuit.Circuit
@@ -116,11 +114,12 @@ func (p *CircuitPool) GetIf(ctx context.Context, isolationKey *circuit.Isolation
 			continue
 		}
 		if circ.GetState() != circuit.StateOpen {
+			delete(p.fresh, circ)
 			p.logger.Debug("Discarding closed circuit from pool", "circuit_id", circ.ID, "state", circ.GetState())
 			circ.Close()
 			continue
 		}
-		if found == nil && allow(circ) {
+		if found == nil && (allow == nil || allow(circ)) {
 			found = circ
 			continue
 		}
@@ -136,7 +135,18 @@ func (p *CircuitPool) GetIf(ctx context.Context, isolationKey *circuit.Isolation
 		p.circuits = kept
 	}
 
+	if isolated && found == nil {
+		for i, candidate := range p.circuits {
+			if p.fresh[candidate] && candidate.GetState() == circuit.StateOpen && (allow == nil || allow(candidate)) {
+				found = candidate
+				p.circuits = slices.Delete(p.circuits, i, i+1)
+				found.SetIsolationKey(isolationKey)
+				break
+			}
+		}
+	}
 	if found != nil {
+		delete(p.fresh, found)
 		p.mu.Unlock()
 		p.logger.Debug("Retrieved matching circuit from pool", "circuit_id", found.ID)
 		return found, nil
@@ -154,65 +164,17 @@ func (p *CircuitPool) GetIf(ctx context.Context, isolationKey *circuit.Isolation
 	return circ, nil
 }
 
-// GetWithIsolation retrieves a circuit from the pool with the specified isolation key
-// If isolationKey is nil or has level IsolationNone, uses the default non-isolated pool
+// GetWithIsolation 对普通请求和带隔离标志的请求使用同一套出池规则。
 func (p *CircuitPool) GetWithIsolation(ctx context.Context, isolationKey *circuit.IsolationKey) (*circuit.Circuit, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	// Determine which pool to use
-	var poolCircuits []*circuit.Circuit
-	var poolKey string
-
-	if isolationKey != nil && isolationKey.Level != circuit.IsolationNone {
-		poolKey = isolationKey.Key()
-		poolCircuits = p.isolatedCircuits[poolKey]
-		p.logger.Debug("Looking for isolated circuit", "isolation_key", isolationKey.String(), "pool_size", len(poolCircuits))
-	} else {
-		poolCircuits = p.circuits
-		p.logger.Debug("Looking for non-isolated circuit", "pool_size", len(poolCircuits))
-	}
-
-	// Try to get a healthy circuit from the appropriate pool
-	for len(poolCircuits) > 0 {
-		circ := poolCircuits[0]
-		poolCircuits = poolCircuits[1:]
-
-		// Update the pool
-		if isolationKey != nil && isolationKey.Level != circuit.IsolationNone {
-			p.isolatedCircuits[poolKey] = poolCircuits
-		} else {
-			p.circuits = poolCircuits
-		}
-
-		// Check if circuit is still open
-		if circ.GetState() == circuit.StateOpen {
-			p.logger.Debug("Retrieved circuit from pool", "circuit_id", circ.ID, "isolation_key", isolationKey)
-			return circ, nil
-		}
-
-		// Circuit is not open, discard it. Close 才能拆 Conflux 对腿。
-		p.logger.Debug("Discarding closed circuit from pool", "circuit_id", circ.ID, "state", circ.GetState())
-		circ.Close()
-	}
-
-	// No circuits available, build a new one
-	p.logger.Debug("No circuits in pool, building new circuit", "isolation_key", isolationKey)
-	circ, err := p.buildFunc(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	// Set the isolation key on the circuit
-	if isolationKey != nil {
-		circ.SetIsolationKey(isolationKey)
-	}
-
-	return circ, nil
+	return p.GetIf(ctx, isolationKey, nil)
 }
 
 // Put returns a circuit to the pool
 func (p *CircuitPool) Put(circ *circuit.Circuit) {
+	p.put(circ, false)
+}
+
+func (p *CircuitPool) put(circ *circuit.Circuit, prebuilt bool) {
 	if circ == nil {
 		return
 	}
@@ -253,6 +215,9 @@ func (p *CircuitPool) Put(circ *circuit.Circuit) {
 		}
 
 		p.circuits = append(p.circuits, circ)
+		if prebuilt {
+			p.fresh[circ] = true
+		}
 		p.logger.Debug("Returned circuit to pool", "circuit_id", circ.ID, "pool_size", len(p.circuits))
 	}
 }
@@ -261,7 +226,13 @@ func (p *CircuitPool) Put(circ *circuit.Circuit) {
 func (p *CircuitPool) DiscardClosed() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	closed := func(c *circuit.Circuit) bool { return c.GetState() == circuit.StateClosed }
+	closed := func(c *circuit.Circuit) bool {
+		if c.GetState() != circuit.StateClosed {
+			return false
+		}
+		delete(p.fresh, c)
+		return true
+	}
 	p.circuits = slices.DeleteFunc(p.circuits, closed)
 	for key, group := range p.isolatedCircuits {
 		group = slices.DeleteFunc(group, closed)
@@ -325,7 +296,7 @@ func (p *CircuitPool) ensureMinCircuits() {
 			continue
 		}
 
-		p.Put(circ)
+		p.put(circ, true)
 	}
 }
 
@@ -373,6 +344,7 @@ func (p *CircuitPool) Close() error {
 	all := make([]*circuit.Circuit, 0, len(p.circuits))
 	all = append(all, p.circuits...)
 	p.circuits = nil
+	clear(p.fresh)
 	for key, poolCircuits := range p.isolatedCircuits {
 		all = append(all, poolCircuits...)
 		delete(p.isolatedCircuits, key)
@@ -397,6 +369,7 @@ func (p *CircuitPool) Rotate() {
 	all := make([]*circuit.Circuit, 0, len(p.circuits))
 	all = append(all, p.circuits...)
 	p.circuits = p.circuits[:0]
+	clear(p.fresh)
 	if p.circuits == nil {
 		p.circuits = make([]*circuit.Circuit, 0, p.maxCircuits)
 	}

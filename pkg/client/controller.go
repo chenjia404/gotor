@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"fmt"
-	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -201,13 +200,7 @@ func (s *networkController) stats() Stats {
 	base.SocksPort = 0
 	base.SocksListener, base.DNSListener, base.HTTPTunnelListener = "", "", ""
 	if n != nil {
-		if a := n.client.socksServer.BoundAddr(); a != nil {
-			base.SocksListener = a.String()
-			base.SocksPort = n.client.config.SocksPort
-			if n.client.config.SocksPortAuto {
-				base.SocksPort = a.(*net.TCPAddr).Port
-			}
-		}
+		base.setSocksListeners(n.client.socksServer.BoundAddrs())
 	}
 	cfg := *s.settings
 	cfg.DisableNetwork = n == nil

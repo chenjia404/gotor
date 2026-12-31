@@ -4,13 +4,12 @@ package socks
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	"github.com/opd-ai/go-tor/pkg/addrmap"
 	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/circuit"
+	"github.com/opd-ai/go-tor/pkg/config"
 	"github.com/opd-ai/go-tor/pkg/directory"
 	"github.com/opd-ai/go-tor/pkg/logger"
 	"github.com/opd-ai/go-tor/pkg/metrics"
@@ -78,6 +78,7 @@ type requestInfo struct {
 
 // Config holds configuration for the SOCKS5 server
 type Config struct {
+	Endpoints []config.SocksEndpoint
 	// MaxConnections limits concurrent SOCKS5 connections
 	// SEC-L006: Configurable for resource-constrained embedded systems
 	// Set to 0 for unlimited (not recommended for production)
@@ -159,7 +160,7 @@ func DefaultConfig() *Config {
 // SEC-M001/MED-004: Circuit isolation for different SOCKS5 connections
 type Server struct {
 	address           string
-	listener          net.Listener
+	listeners         []net.Listener
 	circuitMgr        *circuit.Manager
 	circuitPool       *pool.CircuitPool         // Optional: for circuit isolation support
 	circuitForExit    CircuitForExit            // IPv6 / 指定端口：池中无合格 exit 时按目标建路
@@ -485,69 +486,10 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	return s.Shutdown(context.Background())
 }
 
-// Start 同步绑定再启动接收协程，地址冲突必须在主程序报告就绪前返回。
-func (s *Server) Start(ctx context.Context) error {
-	s.logger.Info("Starting SOCKS5 server", "address", s.address)
-
-	network := "tcp"
-	if s.config != nil && s.config.Network != "" {
-		network = s.config.Network
-	}
-	if network == "unix" {
-		if err := os.Remove(s.address); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove stale socks socket: %w", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(s.address), 0o700); err != nil {
-			return fmt.Errorf("socks unix dir: %w", err)
-		}
-	}
-	listener, err := net.Listen(network, s.address)
-	if err != nil {
-		return fmt.Errorf("failed to listen: %w", err)
-	}
-	if network == "unix" {
-		mode := os.FileMode(0o600)
-		if s.config != nil && s.config.UnixGroupWritable {
-			mode = 0o660
-		}
-		if err := os.Chmod(s.address, mode); err != nil {
-			_ = listener.Close()
-			return fmt.Errorf("chmod socks unix socket: %w", err)
-		}
-	}
-
-	s.mu.Lock()
-	select {
-	case <-s.shutdown:
-		s.mu.Unlock()
-		_ = listener.Close()
-		return net.ErrClosed
-	default:
-	}
-	if s.listener != nil {
-		s.mu.Unlock()
-		_ = listener.Close()
-		return fmt.Errorf("SOCKS 已启动")
-	}
-	s.listener = listener
-	s.mu.Unlock()
-
-	// Signal that listener is ready
-	close(s.listenerReady)
-
-	s.logger.Info("SOCKS5 server listening", "address", listener.Addr())
-
-	// Accept connections
-	go s.acceptLoop(ctx)
-
-	context.AfterFunc(ctx, func() { _ = s.Shutdown(context.Background()) })
-	return nil
-}
-
-// acceptLoop accepts incoming connections
-func (s *Server) acceptLoop(ctx context.Context) {
+// 各监听共用同一份连接上限、限速器和流管理器。
+func (s *Server) acceptLoop(ctx context.Context, listener net.Listener, policy listenerPolicy) {
 	for {
-		conn, err := s.listener.Accept()
+		conn, err := listener.Accept()
 		if err != nil {
 			select {
 			case <-s.shutdown:
@@ -571,8 +513,18 @@ func (s *Server) acceptLoop(ctx context.Context) {
 			// Not shutting down, continue processing
 		}
 
-		// Check connection limit (SEC-L006: configurable limit)
+		if !s.checkRateLimit(conn) {
+			continue
+		}
+		// 在同一把锁内检查和登记，避免并发监听同时占用最后一个名额。
 		s.mu.Lock()
+		select {
+		case <-s.shutdown:
+			s.mu.Unlock()
+			_ = conn.Close()
+			return
+		default:
+		}
 		maxConns := s.config.MaxConnections
 		currentConns := len(s.activeConns)
 		if maxConns > 0 && currentConns >= maxConns {
@@ -584,21 +536,11 @@ func (s *Server) acceptLoop(ctx context.Context) {
 			}
 			continue
 		}
-		s.mu.Unlock()
-
-		// Rate limiting check (ROADMAP Phase 2.3)
-		// Check rate limit after releasing mutex - rate limiters are thread-safe
-		if !s.checkRateLimit(conn) {
-			continue // Connection already closed in checkRateLimit
-		}
-
-		// Track connection
-		s.mu.Lock()
 		s.activeConns[conn] = struct{}{}
 		s.mu.Unlock()
 
 		// Handle connection
-		go s.handleConnection(ctx, conn)
+		go s.handleWithPolicy(ctx, conn, policy)
 	}
 }
 
@@ -668,6 +610,10 @@ func extractClientIP(remoteAddr string) string {
 
 // handleConnection handles a SOCKS5 connection
 func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
+	s.handleWithPolicy(ctx, conn, listenerPolicy{})
+}
+
+func (s *Server) handleWithPolicy(ctx context.Context, conn net.Conn, policy listenerPolicy) {
 	defer func() {
 		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			s.logger.Error("Failed to close connection", "function", "handleConnection", "error", err)
@@ -683,8 +629,8 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	// Handshake - returns username if password auth was used
-	username, err := s.handshake(conn)
+	var auth string
+	username, err := s.handshakeWithAuth(conn, &auth)
 	if err != nil {
 		s.logger.Error("Handshake failed", "error", err, "remote", conn.RemoteAddr())
 		return
@@ -697,15 +643,15 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	s.logger.Info("SOCKS5 request", "command", fmt.Sprintf("0x%02X", request.cmd), "target", request.targetAddr, "remote", conn.RemoteAddr(), "username", username)
+	s.logger.Debug("收到 SOCKS5 请求", "command", request.cmd)
 
 	// Handle DNS resolution commands
 	switch request.cmd {
 	case cmdResolve:
-		s.handleResolve(ctx, conn, request.targetAddr)
+		s.handleResolve(ctx, conn, request.targetAddr, policy, auth)
 		return
 	case cmdResolvePTR:
-		s.handleResolvePTR(ctx, conn, request.targetAddr)
+		s.handleResolvePTR(ctx, conn, request.targetAddr, policy, auth)
 		return
 	case cmdConnect:
 		// Continue with normal CONNECT handling below
@@ -741,6 +687,10 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		host = h
 	}
 
+	if !policy.allowsHost(host) {
+		s.trySendReply(conn, replyConnectionNotAllowed, nil)
+		return
+	}
 	if onion.IsOnionAddress(host) {
 		_, rawPort, err := net.SplitHostPort(targetAddr)
 		port, portErr := strconv.ParseUint(rawPort, 10, 16)
@@ -778,31 +728,22 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 	circuitForExit := s.circuitForExit
 	s.mu.Unlock()
 
-	// Build stream request for isolation validation
-	streamReq := &stream.StreamRequest{
-		Target:        targetAddr,
-		SourceAddr:    conn.RemoteAddr(),
-		SOCKSUsername: username,
+	// 端口组中的各个监听器独立选择隔离维度。旧库接口保留原来的请求校验。
+	isolationKey := policy.isolation(conn.RemoteAddr(), auth, hostStr, port)
+	if policy.group == "" {
+		result := s.isolationEnforcer.ValidateStreamRequest(&stream.StreamRequest{
+			Target: targetAddr, SourceAddr: conn.RemoteAddr(), SOCKSUsername: username,
+		})
+		if !result.Allowed {
+			s.logger.Error("请求不符合隔离要求", "reason", result.Reason)
+			s.trySendReply(conn, replyConnectionNotAllowed, nil)
+			return
+		}
+		for _, warning := range result.Warnings {
+			s.logger.Warn("流隔离警告", "warning", warning)
+		}
+		isolationKey = result.Key
 	}
-
-	// Validate stream request with isolation enforcer
-	isolationResult := s.isolationEnforcer.ValidateStreamRequest(streamReq)
-	if !isolationResult.Allowed {
-		s.logger.Error("Stream isolation violation",
-			"reason", isolationResult.Reason,
-			"target", targetAddr,
-			"username", username,
-			"remote", conn.RemoteAddr())
-		s.trySendReply(conn, replyConnectionNotAllowed, nil)
-		return
-	}
-
-	// Log any warnings from isolation validation
-	for _, warning := range isolationResult.Warnings {
-		s.logger.Warn("Stream isolation warning", "warning", warning)
-	}
-
-	isolationKey := isolationResult.Key
 
 	// If circuit pool is available, request a circuit (isolated or not)
 	var circ *circuit.Circuit
@@ -939,6 +880,10 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 
 // handshake performs SOCKS5 handshake and returns optional username for isolation
 func (s *Server) handshake(conn net.Conn) (string, error) {
+	return s.handshakeWithAuth(conn, nil)
+}
+
+func (s *Server) handshakeWithAuth(conn net.Conn, auth *string) (string, error) {
 	// Read version and methods
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(conn, header); err != nil {
@@ -999,7 +944,7 @@ func (s *Server) handshake(conn net.Conn) (string, error) {
 	// Perform username/password authentication if selected
 	if selectedMethod == authPassword {
 		var err error
-		username, err = s.authenticatePassword(conn)
+		username, err = s.authenticatePassword(conn, auth)
 		if err != nil {
 			return "", err
 		}
@@ -1010,7 +955,7 @@ func (s *Server) handshake(conn net.Conn) (string, error) {
 
 // authenticatePassword performs username/password authentication (RFC 1929)
 // Returns the username for circuit isolation purposes
-func (s *Server) authenticatePassword(conn net.Conn) (string, error) {
+func (s *Server) authenticatePassword(conn net.Conn, auth *string) (string, error) {
 	// Read version
 	version := make([]byte, 1)
 	if _, err := io.ReadFull(conn, version); err != nil {
@@ -1053,6 +998,16 @@ func (s *Server) authenticatePassword(conn net.Conn) (string, error) {
 		return "", fmt.Errorf("failed to write auth response: %w", err)
 	}
 
+	if auth != nil {
+		// 保留用户名和密码的边界，避免不同的二进制认证数据落入同一个隔离组。
+		h := sha256.New()
+		h.Write(ulenBuf)
+		h.Write(username)
+		h.Write(plenBuf)
+		h.Write(password)
+		*auth = string(h.Sum(nil))
+	}
+	clear(password)
 	return string(username), nil
 }
 
@@ -1361,11 +1316,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.closeListener.Do(func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if s.listener != nil {
-				if err := s.listener.Close(); err != nil {
-					s.logger.Error("Failed to close listener", "function", "Shutdown", "error", err)
+			for _, listener := range s.listeners {
+				if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+					err = errors.Join(err, closeErr)
 				}
 			}
+			s.listeners = nil
 		})
 
 		// Close active connections
@@ -1389,7 +1345,7 @@ func (s *Server) Address() string {
 
 // handleResolve handles SOCKS5 RESOLVE command (0xF0)
 // Resolves a hostname to IP address(es) through the Tor network
-func (s *Server) handleResolve(ctx context.Context, conn net.Conn, hostname string) {
+func (s *Server) handleResolve(ctx context.Context, conn net.Conn, hostname string, policy listenerPolicy, auth string) {
 	if s.config.Mappings != nil {
 		name, ip, err := s.config.Mappings.Resolve(hostname, false)
 		if err != nil {
@@ -1402,7 +1358,10 @@ func (s *Server) handleResolve(ctx context.Context, conn net.Conn, hostname stri
 		}
 		hostname = name
 	}
-	s.logger.Info("DNS RESOLVE request", "hostname", hostname)
+	if policy.port.NoDNS || policy.port.OnionOnly {
+		s.trySendDNSReply(conn, replyConnectionNotAllowed, nil, 0)
+		return
+	}
 
 	// Set timeout for DNS resolution
 	resolveCtx, cancel := context.WithTimeout(ctx, s.config.DNSTimeout)
@@ -1419,7 +1378,7 @@ func (s *Server) handleResolve(ctx context.Context, conn net.Conn, hostname stri
 		return
 	}
 
-	circ, err := circuitPool.Get(resolveCtx)
+	circ, err := circuitPool.GetWithIsolation(resolveCtx, policy.isolation(conn.RemoteAddr(), auth, hostname, 0))
 	if err != nil || circ == nil {
 		s.logger.Error("Failed to get circuit for DNS resolution", "error", err)
 		s.trySendDNSReply(conn, replyGeneralFailure, nil, 0)
@@ -1463,7 +1422,7 @@ func (s *Server) handleResolve(ctx context.Context, conn net.Conn, hostname stri
 
 // handleResolvePTR handles SOCKS5 RESOLVE_PTR command (0xF1)
 // Performs reverse DNS lookup (IP to hostname) through the Tor network
-func (s *Server) handleResolvePTR(ctx context.Context, conn net.Conn, ipAddr string) {
+func (s *Server) handleResolvePTR(ctx context.Context, conn net.Conn, ipAddr string, policy listenerPolicy, auth string) {
 	s.logger.Info("DNS RESOLVE_PTR request", "ip", ipAddr)
 
 	// Set timeout for DNS resolution
@@ -1489,6 +1448,10 @@ func (s *Server) handleResolvePTR(ctx context.Context, conn net.Conn, ipAddr str
 		}
 	}
 
+	if policy.port.NoDNS || policy.port.OnionOnly {
+		s.trySendDNSReply(conn, replyConnectionNotAllowed, nil, 0)
+		return
+	}
 	// Get or create a circuit for the resolution
 	s.mu.Lock()
 	circuitPool := s.circuitPool
@@ -1500,7 +1463,7 @@ func (s *Server) handleResolvePTR(ctx context.Context, conn net.Conn, ipAddr str
 		return
 	}
 
-	circ, err := circuitPool.Get(resolveCtx)
+	circ, err := circuitPool.GetWithIsolation(resolveCtx, policy.isolation(conn.RemoteAddr(), auth, ipAddr, 0))
 	if err != nil {
 		s.logger.Error("Failed to get circuit for reverse DNS", "error", err)
 		s.trySendDNSReply(conn, replyGeneralFailure, nil, 0)
@@ -1650,8 +1613,8 @@ func (s *Server) BoundAddr() net.Addr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.listener != nil {
-		return s.listener.Addr()
+	if len(s.listeners) != 0 {
+		return s.listeners[0].Addr()
 	}
 	return nil
 }

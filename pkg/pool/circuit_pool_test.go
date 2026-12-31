@@ -19,6 +19,50 @@ func mockCircuitBuilder(ctx context.Context) (*circuit.Circuit, error) {
 	return circ, nil
 }
 
+func TestPrebuiltIsolationAssignment(t *testing.T) {
+	cfg := DefaultCircuitPoolConfig()
+	cfg.PrebuildEnabled = false
+	cfg.MinCircuits = 1
+	var builds uint32
+	p := NewCircuitPool(cfg, func(context.Context) (*circuit.Circuit, error) {
+		builds++
+		c := circuit.NewCircuit(builds)
+		c.SetState(circuit.StateOpen)
+		return c, nil
+	}, nil)
+	defer p.Close()
+	p.ensureMinCircuits()
+	key := func(name string) *circuit.IsolationKey {
+		return circuit.NewIsolationKey(circuit.IsolationSession).WithSessionToken(name)
+	}
+	a, err := p.GetWithIsolation(t.Context(), key("a"))
+	if err != nil || builds != 1 || !a.GetIsolationKey().Equals(key("a")) {
+		t.Fatal("未使用空闲预建电路", err)
+	}
+	p.Put(a)
+	b, err := p.GetWithIsolation(t.Context(), key("b"))
+	if err != nil || b == a {
+		t.Fatal("不同隔离组复用了电路", err)
+	}
+	p.Put(b)
+	again, err := p.GetWithIsolation(t.Context(), key("a"))
+	if err != nil || again != a {
+		t.Fatal("同一隔离组未取回自己的电路", err)
+	}
+	p.Put(again)
+	p.ensureMinCircuits()
+	ordinary, err := p.Get(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Put(ordinary)
+	other, err := p.GetWithIsolation(t.Context(), key("c"))
+	if err != nil || other == ordinary {
+		t.Fatal("已使用的通用电路被分给新隔离组", err)
+	}
+	p.Put(other)
+}
+
 func TestPrebuildStopsWithParent(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

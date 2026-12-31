@@ -767,7 +767,13 @@ func (s *Server) handleGetInfo(conn *connection, args []string) {
 			conn.writeReply(code, msg)
 			return
 		}
-		if s.torProtocol && strings.HasPrefix(key, "net/listeners/") && value != "" {
+		if src, ok := stats.(interface{ GetSocksListeners() []string }); ok && s.torProtocol && key == "net/listeners/socks" {
+			var quoted []string
+			for _, addr := range src.GetSocksListeners() {
+				quoted = append(quoted, strconv.Quote(addr))
+			}
+			value = strings.Join(quoted, " ")
+		} else if s.torProtocol && strings.HasPrefix(key, "net/listeners/") && value != "" {
 			if filepath.IsAbs(value) {
 				value = "unix:" + value
 			}

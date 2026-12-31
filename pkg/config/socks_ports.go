@@ -51,6 +51,14 @@ func (p SocksEndpoint) Enabled() bool {
 	return p.Port != 0 || p.Auto || p.UnixPath != ""
 }
 
+// TorSocksEndpoints 供代理服务使用。未加载 torrc 的旧库调用保留其原隔离策略。
+func (c *Config) TorSocksEndpoints() []SocksEndpoint {
+	if !c.torSocksDefaults && len(c.socksPorts) == 0 {
+		return nil
+	}
+	return c.SocksEndpoints()
+}
+
 // SocksEndpoints 返回独立副本。旧的单端口字段继续代表第一项。
 func (c *Config) SocksEndpoints() []SocksEndpoint {
 	ports := slices.Clone(c.socksPorts)

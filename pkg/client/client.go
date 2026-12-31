@@ -191,6 +191,8 @@ func newClient(cfg *config.Config, log *logger.Logger, owner *Client) (*Client, 
 		socksMaxConns = 1000
 	}
 	socksConfig := &socks.Config{
+		Endpoints:           cfg.TorSocksEndpoints(),
+		UnixGroupWritable:   cfg.UnixSocksGroupWritable,
 		MaxConnections:      socksMaxConns,
 		IsolationLevel:      parseIsolationLevel(cfg.IsolationLevel),
 		IsolateDestinations: cfg.IsolateDestinations,
@@ -208,7 +210,6 @@ func newClient(cfg *config.Config, log *logger.Logger, owner *Client) (*Client, 
 	if cfg.SocksUnixPath != "" {
 		socksAddr = cfg.SocksUnixPath
 		socksConfig.Network = "unix"
-		socksConfig.UnixGroupWritable = cfg.UnixSocksGroupWritable
 	}
 	socksServer := socks.NewServerWithConfig(socksAddr, circuitMgr, log, socksConfig)
 
@@ -1080,7 +1081,7 @@ func (c *Client) GetCircuit(ctx context.Context) (*circuit.Circuit, error) {
 	var bestAge time.Duration = 1<<63 - 1 // Max duration
 
 	for _, circ := range c.circuits {
-		if circ.GetState() == circuit.StateOpen {
+		if circ.GetState() == circuit.StateOpen && circ.GetIsolationKey() == nil {
 			age := circ.Age()
 			if age < bestAge {
 				bestCircuit = circ
@@ -1135,11 +1136,6 @@ func (c *Client) localStats() Stats {
 	}
 
 	socksPort, controlPort := c.config.SocksPort, c.config.ControlPort
-	if c.config.SocksPortAuto {
-		if a, ok := c.socksServer.BoundAddr().(*net.TCPAddr); ok {
-			socksPort = a.Port
-		}
-	}
 	if c.config.ControlPortAuto {
 		if a, ok := c.controlServer.BoundAddr().(*net.TCPAddr); ok {
 			controlPort = a.Port
@@ -1176,6 +1172,7 @@ func (c *Client) localStats() Stats {
 		ConfigText:          config.DumpConfig(c.config, "short"),
 	}
 
+	stats.setSocksListeners(c.socksServer.BoundAddrs())
 	if c.pathSelector != nil {
 		stats.EnoughDirInfo = c.pathSelector.HasMinimumDirInfo()
 	}
@@ -1237,6 +1234,7 @@ type Stats struct {
 
 	// GETINFO net/listeners/*：实际绑定地址（TCP host:port 或 unix 路径）
 	SocksListener      string
+	SocksListeners     []string
 	ControlListener    string
 	HTTPTunnelListener string
 	DNSListener        string
@@ -1325,6 +1323,28 @@ func (s Stats) GetEnoughDirInfo() bool {
 // GetSocksListener 返回 SOCKS 实际绑定（TCP 或 unix 路径）。
 func (s Stats) GetSocksListener() string {
 	return s.SocksListener
+}
+
+func (s Stats) GetSocksListeners() []string {
+	return s.SocksListeners
+}
+
+// 保留旧库的首个监听字段，另为控制器提供完整的实际绑定列表。
+func (s *Stats) setSocksListeners(addrs []net.Addr) {
+	s.SocksListeners = nil
+	for i, addr := range addrs {
+		if i == 0 {
+			s.SocksListener = addr.String()
+			if tcp, ok := addr.(*net.TCPAddr); ok {
+				s.SocksPort = tcp.Port
+			}
+		}
+		v := addr.String()
+		if addr.Network() == "unix" {
+			v = "unix:" + v
+		}
+		s.SocksListeners = append(s.SocksListeners, v)
+	}
 }
 
 // GetControlListener 返回控制口实际绑定（TCP 或 unix 路径）。
