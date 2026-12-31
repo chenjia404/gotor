@@ -20,8 +20,8 @@ import (
 	"github.com/cretz/bine/tor"
 )
 
-// 在已建立的实际出口流上核对控制编号、关闭事件和应用端的读结果。
-func TestRealControlledClose(t *testing.T) {
+func startControlledProcess(t *testing.T) (context.Context, *tor.Tor) {
+	t.Helper()
 	requireRealTor(t)
 	exe := os.Getenv("GOTOR_TEST_BINARY")
 	if exe == "" {
@@ -30,17 +30,24 @@ func TestRealControlledClose(t *testing.T) {
 			t.Fatalf("构建失败 %v %s", err, out)
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
-	defer cancel()
+	// testing 会在执行清理函数之前取消 t.Context，进程必须存活到控制器正常关闭它。
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	t.Cleanup(cancel)
 	instance, err := tor.Start(ctx, &tor.StartConf{ExePath: exe, DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := instance.Close(); err != nil {
 			t.Errorf("关闭进程失败 %v", err)
 		}
-	}()
+	})
+	return ctx, instance
+}
+
+// 在已建立的实际出口流上核对控制编号、关闭事件和应用端的读结果。
+func TestRealControlledClose(t *testing.T) {
+	ctx, instance := startControlledProcess(t)
 	if err := instance.EnableNetwork(ctx, true); err != nil {
 		t.Fatal(err)
 	}
