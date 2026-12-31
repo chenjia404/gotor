@@ -126,6 +126,52 @@ func TestControllerMultiSocks(t *testing.T) {
 	}
 }
 
+func TestControllerSocksAddressFamily(t *testing.T) {
+	d := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(d.Close)
+	c, ctrl := offlineController(t, d.URL, false)
+	if _, err := ctrl.SendRequest(`SETCONF SocksPort="auto NoIPv4Traffic" SocksPort="auto NoIPv6Traffic" DisableNetwork=0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.SendRequest("MAPADDRESS a.test=192.0.2.1 b.test=2001:db8::1"); err != nil {
+		t.Fatal(err)
+	}
+	addresses := c.GetStats().SocksListeners
+	if len(addresses) != 2 {
+		t.Fatal("需要两个入口")
+	}
+	for i, addr := range addresses {
+		tcp, err := net.ResolveTCPAddr("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j, ip := range []string{"192.0.2.1", "2001:db8::1"} {
+			check := func(cmd byte, host string, allowed byte) {
+				t.Helper()
+				conn := socksMappingRequest(t, tcp.Port, cmd, host)
+				defer conn.Close()
+				var buf [2]byte
+				want := allowed
+				if i == j {
+					want = 2
+					if cmd == 0xf0 {
+						want = 4
+					}
+				}
+				if _, err := io.ReadFull(conn, buf[:]); err != nil || buf != [2]byte{5, want} {
+					t.Fatal("返回码错误", i, cmd, host, buf, want, err)
+				}
+			}
+			// 允许的外部请求因尚未取得共识而返回 1，命中本地映射的查询直接成功。
+			alias := []string{"a.test", "b.test"}[j]
+			check(1, ip, 1)
+			check(1, alias, 1)
+			check(0xf0, alias, 0)
+			check(0xf1, ip, 1)
+		}
+	}
+}
+
 func TestControllerLiveSocksPorts(t *testing.T) {
 	d := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(d.Close)

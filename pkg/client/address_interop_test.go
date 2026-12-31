@@ -112,6 +112,9 @@ func lookupVirtualIP(t *testing.T, c *Client, host string, qtype dnsmessage.Type
 
 func TestAutomapAcrossDNSAndSOCKS(t *testing.T) {
 	cfg := config.DefaultCLIConfig()
+	if err := cfg.SetSocksPorts([]string{"9050 NoPreferIPv6Automap", "auto"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := config.LoadFromReader(strings.NewReader("DNSPort 5353\nAutomapHostsOnResolve 1\nAutomapHostsSuffixes .onion,.test\nVirtualAddrNetworkIPv4 10.192.0.0/10\nVirtualAddrNetworkIPv6 [fc00::]/7\n"), cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +128,14 @@ func TestAutomapAcrossDNSAndSOCKS(t *testing.T) {
 	reply, err := io.ReadAll(socksMappingRequest(t, cfg.SocksPort, 0xf0, "SERVICE.ONION."))
 	if err != nil || len(reply) != 10 || reply[1] != 0 || reply[3] != 1 || net.IP(reply[4:8]).String() != v4.String() || reply[8] != 0 || reply[9] != 0 {
 		t.Fatalf("RESOLVE 应答 %x %v", reply, err)
+	}
+	auto, err := net.ResolveTCPAddr("tcp", c.GetStats().SocksListeners[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err = io.ReadAll(socksMappingRequest(t, auto.Port, 0xf0, "SERVICE.ONION."))
+	if err != nil || len(reply) != 22 || reply[1] != 0 || reply[3] != 4 || net.IP(reply[4:20]).String() != v6.String() || reply[20] != 0 || reply[21] != 0 {
+		t.Fatalf("默认自动映射没有使用已分配的 IPv6 地址 %x %v", reply, err)
 	}
 	for _, ip := range []netip.Addr{v4, v6} {
 		ptr, err := io.ReadAll(socksMappingRequest(t, cfg.SocksPort, 0xf1, ip.String()))

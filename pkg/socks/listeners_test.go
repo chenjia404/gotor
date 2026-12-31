@@ -162,6 +162,33 @@ func TestMultiSocksUnix(t *testing.T) {
 	}
 }
 
+func TestMultiSocksAddressFamilies(t *testing.T) {
+	for _, tc := range []struct {
+		options            string
+		flags              uint32
+		v4, v6, dns, auto6 bool
+	}{
+		{"", 1, true, true, true, true},
+		{"PreferIPv6", 5, true, true, true, true},
+		{"PreferIPv6 NoIPv6Traffic", 0, true, false, true, true},
+		{"NoPreferIPv6Automap NoIPv6Traffic", 0, true, false, true, false},
+		{"NoIPv4Traffic PreferIPv6", 3, false, true, true, true},
+		{"NoIPv4Traffic IPv4Traffic NoPreferIPv6Automap", 1, true, true, true, false},
+		{"OnionTrafficOnly", 2, false, false, false, true},
+		{"OnionTrafficOnly IPv6Traffic", 3, false, true, false, true},
+		{"NoIPv4Traffic NoIPv6Traffic NoDNSRequest", 2, false, false, false, true},
+	} {
+		cfg := config.DefaultCLIConfig()
+		if err := cfg.SetSocksPorts([]string{"auto " + tc.options}); err != nil {
+			t.Fatal(err)
+		}
+		p := policyFor(cfg.SocksEndpoints()[0], 1)
+		if uint32(p.flags()) != tc.flags || p.allowsHost("192.0.2.1") != tc.v4 || p.allowsHost("2001:db8::1") != tc.v6 || p.allowsHost("example.org") != tc.dns || p.automapIPv6() != tc.auto6 || !p.allowsHost("service.onion") {
+			t.Fatal("地址族策略不符", tc.options, p)
+		}
+	}
+}
+
 func TestMultiSocksIsolation(t *testing.T) {
 	s := multiServer(t, 5, "auto", "auto", "auto SessionGroup=7 IsolateDestAddr IsolateDestPort", "auto SessionGroup=7 IsolateDestAddr IsolateDestPort", "auto NoIsolateSOCKSAuth")
 	auth := func(pass byte) string {

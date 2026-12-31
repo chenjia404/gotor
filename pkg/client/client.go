@@ -421,6 +421,7 @@ func (c *Client) startServices(ctx context.Context) error {
 
 		// Wire circuit pool to SOCKS server for stream isolation
 		c.socksServer.SetCircuitPool(c.circuitPool)
+		c.socksServer.SetCircuitForTarget(c.buildCircuitForTarget)
 		c.socksServer.SetCircuitForExit(func(ctx context.Context, ip net.IP, port int) (*circuit.Circuit, error) {
 			return c.buildCircuitForTarget(ctx, path.ExitTarget{IP: ip, Port: port})
 		})

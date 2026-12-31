@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/opd-ai/go-tor/pkg/cell"
 	"github.com/opd-ai/go-tor/pkg/circuit"
 	"github.com/opd-ai/go-tor/pkg/config"
 	"github.com/opd-ai/go-tor/pkg/onion"
@@ -64,8 +64,37 @@ func (p listenerPolicy) allowsHost(host string) bool {
 	if p.port.OnionOnly {
 		return false
 	}
-	_, err := netip.ParseAddr(host)
-	return !p.port.NoDNS || err == nil
+	if ip := net.ParseIP(host); ip != nil {
+		return p.allowsIP(ip)
+	}
+	return !p.port.NoDNS
+}
+
+func (p listenerPolicy) allowsIP(ip net.IP) bool {
+	if ip.To4() != nil {
+		return !p.port.NoIPv4
+	}
+	return ip.To16() != nil && !p.port.NoIPv6
+}
+
+// SOCKS5 默认接受双栈。只有同时允许两种地址族时才有必要表达偏好。
+func (p listenerPolicy) flags() cell.BeginFlags {
+	var flags cell.BeginFlags
+	if p.port.NoIPv4 {
+		flags |= cell.BeginIPv4NotOK
+	}
+	if !p.port.NoIPv6 {
+		flags |= cell.BeginIPv6OK
+		if !p.port.NoIPv4 && p.port.PreferIPv6 {
+			flags |= cell.BeginIPv6Preferred
+		}
+	}
+	return flags
+}
+
+func (p listenerPolicy) automapIPv6() bool {
+	// 自动映射的偏好独立于普通出口的偏好，返回前仍需验证地址族。
+	return p.port.NoIPv4 || !p.port.NoIPv6 && p.port.PreferIPv6 || p.group != "" && !p.port.NoPreferIPv6Automap
 }
 
 // Start 首次启动可使用旧库的单地址配置。

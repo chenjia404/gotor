@@ -39,7 +39,9 @@ func TestGotorControllerLifecycle(t *testing.T) {
 	})
 	t.Run("StaticOptions", func(t *testing.T) { testStaticServiceOptions(t, exe) })
 	t.Run("MixedCase", func(t *testing.T) { testMixedTorrc(t, exe) })
+	t.Run("SocksFamilies", func(t *testing.T) { testSocksFamilies(t, exe, false) })
 	if official := os.Getenv("GOTOR_TEST_TOR"); official != "" {
+		t.Run("OfficialSocksFamilies", func(t *testing.T) { testSocksFamilies(t, official, true) })
 		t.Run("OfficialMixedCase", func(t *testing.T) { testMixedTorrc(t, official) })
 		t.Run("OfficialStaticOptions", func(t *testing.T) { testStaticServiceOptions(t, official) })
 		t.Run("OfficialAutoPort", func(t *testing.T) {
@@ -254,7 +256,7 @@ func testControllerLifecycle(t *testing.T, exe, signal string) {
 		t.Fatal(err)
 	}
 	defer socks.Close()
-	cfg := fmt.Sprintf("DisableNetwork 1\nClientOnly 1\nDataDirectory data\nPidFile pid\nControlPort %s\nSocksPort %s\nAutomapHostsOnResolve 1\n", control.Addr(), socks.Addr())
+	cfg := fmt.Sprintf("DisableNetwork 1\nClientOnly 1\nDataDirectory data\nPidFile pid\nControlPort %s\nSocksPort %s NoPreferIPv6Automap\nAutomapHostsOnResolve 1\n", control.Addr(), socks.Addr())
 	cfg += "UseDefaultFallbackDirs 0\nFallbackDir " + directory.URL + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "torrc"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)

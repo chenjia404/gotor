@@ -96,7 +96,17 @@ SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流
 
 `GETCONF SocksPort` 和 `GETCONF SocksPortLines` 按顺序返回显式配置，保留多次出现的 `auto`。单独设置 `SocksPort=0` 会禁用全部 SOCKS 监听，不能与其他地址混用。`RESETCONF SocksPort` 恢复隐式默认值 9050，查询没有显式值。读取实际端口应使用 `GETINFO net/listeners/socks`，每个地址单独加引号。只支持单地址的调用方应选定具体入口再拨号。
 
-参照 [Tor 的 SocksPort 说明](https://manpages.debian.org/unstable/tor/tor.1.en.html#SocksPort)，普通出口连接和远端解析默认按监听器、TCP 客户端地址及 SOCKS 用户名和密码隔离。指定相同的 `SessionGroup=N` 且其余隔离条件匹配时允许跨端口复用。支持 `IsolateClientAddr`、`IsolateSOCKSAuth`、`IsolateDestAddr`、`IsolateDestPort`、`IsolateClientProtocol` 及对应的 `No` 前缀。保留原有的 `IsolateDestinations` 和 `IsolateClientPort`。每行可独立指定 `NoDNSRequest`、`NoOnionTraffic` 或 `OnionTrafficOnly`。本地地址映射命中可直接应答。洋葱服务会合电路走独立路径。尚未实现的标志（如 `PreferIPv6`）会导致配置被拒绝。
+参照 [Tor 的 SocksPort 说明](https://manpages.debian.org/unstable/tor/tor.1.en.html#SocksPort)，普通出口连接和远端解析默认按监听器、TCP 客户端地址及 SOCKS 用户名和密码隔离。指定相同的 `SessionGroup=N` 且其余隔离条件匹配时允许跨端口复用。支持 `IsolateClientAddr`、`IsolateSOCKSAuth`、`IsolateDestAddr`、`IsolateDestPort`、`IsolateClientProtocol` 及对应的 `No` 前缀。保留原有的 `IsolateDestinations` 和 `IsolateClientPort`。每行可独立指定 `NoDNSRequest`、`NoOnionTraffic` 或 `OnionTrafficOnly`。本地地址映射命中可直接应答。洋葱服务会合电路走独立路径。尚未实现的标志会导致配置被拒绝。
+
+SOCKS5 的普通出口请求默认允许 IPv4 和 IPv6，双栈时优先 IPv4。使用 `PreferIPv6` 向支持 IPv6 的出口表达偏好，使用 `NoIPv4Traffic` 强制只走 IPv6。选路和电路复用均检查出口的 IPv6 策略，客户端不在本机解析目标域名。配置的监听地址与出口连接使用的地址族彼此独立。以下三个本机入口分别允许双栈并优先 IPv6、仅允许 IPv6、仅允许 IPv4 并使用 IPv4 虚拟地址。
+
+```text
+SocksPort 127.0.0.1:9050 IPv6Traffic PreferIPv6
+SocksPort 127.0.0.1:9052 NoIPv4Traffic
+SocksPort 127.0.0.1:9053 NoIPv6Traffic NoPreferIPv6Automap
+```
+
+[RELAY_BEGIN 规范](https://spec.torproject.org/tor-spec/opening-streams.html)规定，域名请求未携带标志时出口只使用 IPv4。指定 IP 时忽略这些标志，代理入口仍先按配置拒绝不允许的地址族。控制口可用 `SETCONF` 整组切换。默认值及标志组合参照 [Tor 入口配置实现](https://tpo.pages.torproject.net/core/doc/tor/config_8c_source.html)和[建流实现](https://tpo.pages.torproject.net/core/doc/tor/connection__edge_8c_source.html)。
 
 命令行按 [Tor 手册](https://manpages.debian.org/unstable/tor/tor.1.en.html) 默认开启 `ClientRejectInternalAddresses`，库的 `DefaultConfig()` 保留旧默认值。SOCKS CONNECT 和 HTTP CONNECT 在地址映射后检查内网 IP、localhost 及其子域、以 `.local` 结尾的主机名。此检查不会在本机解析普通域名。受控客户端支持在线设置和重置 `SafeSocks`、`TestSocks`、`ClientRejectInternalAddresses`，整批变更从下一次目标检查生效，不关闭已建立的连接。配置文件中这三个选项的无效布尔值会报错。
 
@@ -132,7 +142,7 @@ SOCKS 和 HTTP CONNECT 共用洋葱服务拨号流程。按 [Tor 洋葱服务流
 
 通过 `GETINFO address-mappings/control` 查询控制器设置的映射，另有 `config`、`cache` 和 `all` 分类。仅支持精确主机映射，忽略大小写，最多查找 16 次。循环、未分配的虚拟地址和已经删除的虚拟地址在本地拒绝。映射后的实际目标仍需通过 SafeSocks 和内网策略检查。
 
-启用 `AutomapHostsOnResolve 1` 后，匹配后缀的域名在本地分配虚拟地址。SOCKS5 RESOLVE 分配 IPv4，DNSPort 的 A 和 AAAA 分别分配 IPv4 和 IPv6。自动分配的地址可经 SOCKS5 RESOLVE_PTR 查询，也可用于 SOCKS 和 HTTP CONNECT。DNS 回复的 TTL 为零，映射保留到显式删除或进程退出。当前不支持 `.exit` 选路，未显式改写的 `.exit` 请求在本地拒绝。
+启用 `AutomapHostsOnResolve 1` 后，匹配后缀的域名在本地分配虚拟地址。命令行 SOCKS5 RESOLVE 默认优先分配 IPv6 虚拟地址。仅使用 IPv4 的应用应配置 `NoIPv6Traffic NoPreferIPv6Automap`。单独指定 `NoIPv6Traffic` 时，默认分配的 IPv6 虚拟地址会被入口拒绝，返回状态码 4。DNSPort 的 A 和 AAAA 分别分配 IPv4 和 IPv6。自动分配的地址可经 SOCKS5 RESOLVE_PTR 查询，也可用于 SOCKS 和 HTTP CONNECT。DNS 回复的 TTL 为零，映射保留到显式删除或进程退出。当前不支持 `.exit` 选路，未显式改写的 `.exit` 请求在本地拒绝。
 
 ```text
 AutomapHostsOnResolve 1

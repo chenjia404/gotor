@@ -95,6 +95,11 @@ func (p *CircuitPool) Get(ctx context.Context) (*circuit.Circuit, error) {
 // GetIf 取出第一条仍 OPEN 且 allow 为真的电路；不匹配的仍留在池里。
 // allow == nil 时与 GetWithIsolation 相同。池空则走 buildFunc。
 func (p *CircuitPool) GetIf(ctx context.Context, isolationKey *circuit.IsolationKey, allow func(*circuit.Circuit) bool) (*circuit.Circuit, error) {
+	return p.GetIfOrBuild(ctx, isolationKey, allow, nil)
+}
+
+// GetIfOrBuild 允许请求方指定本次缺少合适电路时的建路方法，不改变后台预建策略。
+func (p *CircuitPool) GetIfOrBuild(ctx context.Context, isolationKey *circuit.IsolationKey, allow func(*circuit.Circuit) bool, build CircuitBuilder) (*circuit.Circuit, error) {
 	p.mu.Lock()
 
 	var poolCircuits []*circuit.Circuit
@@ -154,7 +159,10 @@ func (p *CircuitPool) GetIf(ctx context.Context, isolationKey *circuit.Isolation
 	p.mu.Unlock()
 
 	p.logger.Debug("No matching circuit in pool, building new circuit")
-	circ, err := p.buildFunc(ctx)
+	if build == nil {
+		build = p.buildFunc
+	}
+	circ, err := build(ctx)
 	if err != nil {
 		return nil, err
 	}

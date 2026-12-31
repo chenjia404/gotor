@@ -164,8 +164,9 @@ type Server struct {
 	listenerPolicies  map[net.Listener]listenerPolicy
 	nextListenerID    int
 	circuitMgr        *circuit.Manager
-	circuitPool       *pool.CircuitPool         // Optional: for circuit isolation support
-	circuitForExit    CircuitForExit            // IPv6 / 指定端口：池中无合格 exit 时按目标建路
+	circuitPool       *pool.CircuitPool // Optional: for circuit isolation support
+	circuitForExit    CircuitForExit    // IPv6 / 指定端口：池中无合格 exit 时按目标建路
+	circuitForTarget  func(context.Context, path.ExitTarget) (*circuit.Circuit, error)
 	streamMgr         *stream.Manager           // Stream manager for multiplexing
 	isolationEnforcer *stream.IsolationEnforcer // Stream isolation enforcement (ROADMAP 2.2)
 	onionClient       *onion.Client
@@ -444,6 +445,13 @@ func (s *Server) SetCircuitForExit(fn CircuitForExit) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.circuitForExit = fn
+}
+
+// SetCircuitForTarget 传递域名尚未解析时的地址族约束。
+func (s *Server) SetCircuitForTarget(fn func(context.Context, path.ExitTarget) (*circuit.Circuit, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.circuitForTarget = fn
 }
 
 func replaceIfExitRejected(ctx context.Context, circ *circuit.Circuit, ip net.IP, port int, circuitPool *pool.CircuitPool, build CircuitForExit, isolationKey *circuit.IsolationKey) (*circuit.Circuit, error) {
@@ -727,7 +735,7 @@ func (s *Server) handleWithPolicy(ctx context.Context, conn net.Conn, policy lis
 		s.trySendReply(conn, replyGeneralFailure, nil)
 		return
 	}
-	destIP := net.ParseIP(hostStr)
+	target := path.ExitTarget{IP: net.ParseIP(hostStr), Port: int(port), Flags: policy.flags()}
 	if err := s.CheckTarget(hostStr); err != nil {
 		s.logger.Warn("拒绝代理目标", "error", err)
 		s.trySendReply(conn, replyConnectionNotAllowed, nil)
@@ -737,6 +745,7 @@ func (s *Server) handleWithPolicy(ctx context.Context, conn net.Conn, policy lis
 	s.mu.Lock()
 	circuitPool := s.circuitPool
 	circuitForExit := s.circuitForExit
+	circuitForTarget := s.circuitForTarget
 	s.mu.Unlock()
 
 	// 端口组中的各个监听器独立选择隔离维度。旧库接口保留原来的请求校验。
@@ -765,18 +774,23 @@ func (s *Server) handleWithPolicy(ctx context.Context, conn net.Conn, policy lis
 		defer cancel()
 
 		var err error
-		allowExit := func(c *circuit.Circuit) bool {
-			return c.AllowsExit(destIP, int(port))
+		allowExit := func(c *circuit.Circuit) bool { return target.Allows(c) }
+		var build pool.CircuitBuilder
+		if circuitForTarget != nil {
+			build = func(ctx context.Context) (*circuit.Circuit, error) { return circuitForTarget(ctx, target) }
 		}
-		circ, err = circuitPool.GetIf(timeoutCtx, isolationKey, allowExit)
+		circ, err = circuitPool.GetIfOrBuild(timeoutCtx, isolationKey, allowExit, build)
 		if err != nil {
 			s.logger.Error("Failed to get circuit from pool", "error", err, "isolation_key", isolationKey)
 			s.trySendReply(conn, replyGeneralFailure, nil)
 			return
 		}
-		circ, err = replaceIfExitRejected(timeoutCtx, circ, destIP, int(port), circuitPool, circuitForExit, isolationKey)
-		if err != nil {
-			s.logger.Error("Exit policy rejects target", "target", targetAddr, "error", err)
+		if !allowExit(circ) && build == nil && (target.IP != nil || !target.RequiresIPv6()) {
+			circ, err = replaceIfExitRejected(timeoutCtx, circ, target.IP, target.Port, circuitPool, circuitForExit, isolationKey)
+		}
+		if err != nil || !allowExit(circ) {
+			circuitPool.Put(circ)
+			s.logger.Error("出口策略不允许请求的地址族或端口")
 			s.trySendReply(conn, replyNetworkUnreachable, nil)
 			return
 		}
@@ -865,7 +879,11 @@ func (s *Server) handleWithPolicy(ctx context.Context, conn net.Conn, policy lis
 
 	// Open the stream on the circuit (sends RELAY_BEGIN and waits for RELAY_CONNECTED)
 	// AUDIT-MED-2 FIX: Pass ctx to respect connection-scoped context
-	if err := circ.OpenStream(ctx, strm.ID, hostStr, port); err != nil {
+	flags := target.Flags
+	if !circ.AllowsIPv6Exit(target.Port) {
+		flags &^= cell.BeginIPv6OK | cell.BeginIPv6Preferred
+	}
+	if err := circ.OpenStreamWithFlags(ctx, strm.ID, hostStr, port, flags); err != nil {
 		s.logger.Error("Failed to open stream", "stream_id", strm.ID, "error", err)
 		s.trySendReply(conn, replyHostUnreachable, nil)
 		return
@@ -1359,12 +1377,16 @@ func (s *Server) Address() string {
 // Resolves a hostname to IP address(es) through the Tor network
 func (s *Server) handleResolve(ctx context.Context, conn net.Conn, hostname string, policy listenerPolicy, auth string) {
 	if s.config.Mappings != nil {
-		name, ip, err := s.config.Mappings.Resolve(hostname, false)
+		name, ip, err := s.config.Mappings.Resolve(hostname, policy.automapIPv6())
 		if err != nil {
 			s.trySendDNSReply(conn, replyHostUnreachable, nil, 0)
 			return
 		}
 		if ip != nil {
+			if !policy.allowsIP(ip) || onion.IsOnionAddress(name) && policy.port.NoOnion {
+				s.trySendDNSReply(conn, replyHostUnreachable, nil, 0)
+				return
+			}
 			s.trySendDNSReply(conn, replySuccess, []net.IP{ip}, 0)
 			return
 		}
@@ -1413,23 +1435,13 @@ func (s *Server) handleResolve(ctx context.Context, conn net.Conn, hostname stri
 		return
 	}
 
-	// Check if we got IP addresses
-	if len(result.Addresses) == 0 {
-		s.logger.Warn("DNS resolution returned no addresses",
-			"hostname", hostname,
-			"circuit_id", circ.ID)
+	// RELAY_RESOLVED 可能包含多个地址。只向应用返回该入口允许的首选地址。
+	addresses := policy.flags().SelectIPs(result.Addresses)
+	if len(addresses) == 0 {
 		s.trySendDNSReply(conn, replyHostUnreachable, nil, 0)
 		return
 	}
-
-	s.logger.Info("DNS resolution successful",
-		"hostname", hostname,
-		"ip", result.Addresses[0],
-		"ttl", result.TTL,
-		"circuit_id", circ.ID)
-
-	// Send success response with resolved IP addresses
-	s.trySendDNSReply(conn, replySuccess, result.Addresses, result.TTL)
+	s.trySendDNSReply(conn, replySuccess, addresses, result.TTL)
 }
 
 // handleResolvePTR handles SOCKS5 RESOLVE_PTR command (0xF1)
@@ -1460,7 +1472,7 @@ func (s *Server) handleResolvePTR(ctx context.Context, conn net.Conn, ipAddr str
 		}
 	}
 
-	if policy.port.NoDNS || policy.port.OnionOnly {
+	if policy.port.NoDNS || !policy.allowsIP(ip) {
 		s.trySendDNSReply(conn, replyConnectionNotAllowed, nil, 0)
 		return
 	}
@@ -1540,6 +1552,9 @@ func (s *Server) sendDNSReply(conn net.Conn, status byte, addresses []net.IP, tt
 	if status != replySuccess || len(addresses) == 0 {
 		// Error response - no address
 		response[3] = addrIPv4
+		if s.config != nil && s.config.TorDNSReply && status == replyHostUnreachable {
+			response[3] = 0
+		}
 		response = append(response, 0, 0, 0, 0) // Null IPv4
 		ttl = 0
 	} else {

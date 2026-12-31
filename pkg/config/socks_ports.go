@@ -19,6 +19,7 @@ type SocksEndpoint struct {
 	IsolateClientPort, IsolateProtocol                               bool
 	SessionGroup                                                     string
 	NoDNS, NoOnion, OnionOnly, GroupWritable                         bool
+	NoIPv4, NoIPv6, PreferIPv6, NoPreferIPv6Automap                  bool
 }
 
 func (p SocksEndpoint) Address() string {
@@ -129,6 +130,14 @@ func parseSocksEndpoint(value string) (SocksEndpoint, error) {
 			p.IsolateProtocol = !neg
 		case "isolateclientport":
 			p.IsolateClientPort = !neg
+		case "ipv4traffic":
+			p.NoIPv4 = neg
+		case "ipv6traffic":
+			p.NoIPv6 = neg
+		case "preferipv6":
+			p.PreferIPv6 = !neg
+		case "preferipv6automap":
+			p.NoPreferIPv6Automap = neg
 		case "dnsrequest":
 			p.NoDNS = neg
 		case "oniontraffic":
@@ -137,7 +146,7 @@ func parseSocksEndpoint(value string) (SocksEndpoint, error) {
 			if neg {
 				return p, fmt.Errorf("不支持 NoOnionTrafficOnly")
 			}
-			p.OnionOnly = true
+			p.NoIPv4, p.NoIPv6, p.NoDNS = true, true, true
 		case "groupwritable":
 			if p.UnixPath == "" {
 				return p, fmt.Errorf("GroupWritable 只适用于 Unix 套接字")
@@ -155,8 +164,9 @@ func parseSocksEndpoint(value string) (SocksEndpoint, error) {
 			p.SessionGroup = strconv.FormatUint(n, 10)
 		}
 	}
-	if p.NoOnion && p.OnionOnly {
-		return p, fmt.Errorf("SocksPort 禁止全部流量")
+	p.OnionOnly = p.NoIPv4 && p.NoIPv6
+	if p.OnionOnly && (p.NoOnion || !p.NoDNS) {
+		return p, fmt.Errorf("禁用两种 IP 地址族时必须允许洋葱服务并禁用 DNS")
 	}
 	return p, nil
 }
